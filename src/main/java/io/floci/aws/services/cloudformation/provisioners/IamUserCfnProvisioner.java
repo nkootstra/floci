@@ -567,7 +567,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     () -> iamService.detachUserPolicy(userName, policyArn), "NoSuchEntity");
         }
         for (String policyName : new ArrayList<>(user.getInlinePolicies().keySet())) {
-            iamService.deleteUserPolicy(userName, policyName);
+            CfnDeletes.safeDelete("inline policy " + policyName + " on user", userName,
+                    () -> iamService.deleteUserPolicy(userName, policyName), "NoSuchEntity");
         }
         for (String groupName : new ArrayList<>(user.getGroupNames())) {
             CfnDeletes.safeDelete("user " + userName + " membership in group " + groupName, userName,
