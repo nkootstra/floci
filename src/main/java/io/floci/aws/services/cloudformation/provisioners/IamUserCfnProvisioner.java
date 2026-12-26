@@ -12,7 +12,6 @@ import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamUser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -35,8 +34,6 @@ import java.util.stream.Stream;
  */
 @ApplicationScoped
 public class IamUserCfnProvisioner implements CfnResourceProvisioner {
-
-    private static final Logger LOG = Logger.getLogger(IamUserCfnProvisioner.class);
 
     private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
     private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
@@ -235,7 +232,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     "undo the changes to user " + resolvedUserName, () -> undoUpdate(written));
             if (createdUser) {
                 cleanupSucceeded &= CfnRollback.attemptIamCleanup(failure, "delete user " + resolvedUserName,
-                        () -> iamService.deleteUser(resolvedUserName));
+                        () -> iamService.deleteUser(resolvedUserName, userId));
                 if (cleanupSucceeded) {
                     r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
                 }
@@ -539,50 +536,50 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
     }
 
+    /**
+     * Deletes the user this resource created. Another one that took its name since is left alone, and the
+     * resource counts as deleted, as its own user is gone. {@link CfnDeletes#recordedId} says which deletes
+     * go by name.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        deleteUser(resource.getPhysicalId(), CfnDeletes.recordedId(resource, USER_ID_ATTR));
+    }
+
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        IamUser user;
-        try {
-            user = iamService.getUser(physicalId);
-        } catch (AwsException e) {
-            if (!"NoSuchEntity".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("IAM user already gone, treating as deleted: {0}", physicalId);
-            return;
-        }
+        deleteUser(physicalId, null);
+    }
 
+    private void deleteUser(String userName, String expectedUserId) {
+        // EntityAlreadyExists is how IamService refuses a user with another ID.
+        CfnDeletes.safeDelete("IAM user", userName,
+                () -> iamService.withVerifiedUser(userName, expectedUserId, user -> {
+                    clearAndDelete(user, expectedUserId);
+                    return user;
+                }), "NoSuchEntity", "EntityAlreadyExists");
+    }
+
+    private void clearAndDelete(IamUser user, String expectedUserId) {
+        String userName = user.getUserName();
         for (String policyArn : new ArrayList<>(user.getAttachedPolicyArns())) {
-            CfnDeletes.safeDelete("attached policy " + policyArn + " on user", physicalId,
-                    () -> iamService.detachUserPolicy(physicalId, policyArn), "NoSuchEntity");
+            CfnDeletes.safeDelete("attached policy " + policyArn + " on user", userName,
+                    () -> iamService.detachUserPolicy(userName, policyArn), "NoSuchEntity");
         }
-
         for (String policyName : new ArrayList<>(user.getInlinePolicies().keySet())) {
-            CfnDeletes.safeDelete("inline policy " + policyName + " on user", physicalId,
-                    () -> iamService.deleteUserPolicy(physicalId, policyName), "NoSuchEntity");
+            iamService.deleteUserPolicy(userName, policyName);
         }
-
         for (String groupName : new ArrayList<>(user.getGroupNames())) {
-            CfnDeletes.safeDelete("user " + physicalId + " membership in group " + groupName, physicalId,
-                    () -> iamService.removeUserFromGroup(groupName, physicalId), "NoSuchEntity");
+            CfnDeletes.safeDelete("user " + userName + " membership in group " + groupName, userName,
+                    () -> iamService.removeUserFromGroup(groupName, userName), "NoSuchEntity");
         }
-
-        try {
-            for (AccessKey key : iamService.listAccessKeys(physicalId)) {
-                CfnDeletes.safeDelete("access key " + key.getAccessKeyId() + " on user", physicalId,
-                        () -> iamService.deleteAccessKey(physicalId, key.getAccessKeyId()), "NoSuchEntity");
-            }
-        } catch (AwsException e) {
-            if (!"NoSuchEntity".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("IAM user access keys already gone, treating as deleted: {0}", physicalId);
+        // Access keys and the login profile have locks of their own, so either can go meanwhile.
+        for (AccessKey key : iamService.listAccessKeys(userName)) {
+            CfnDeletes.safeDelete("access key " + key.getAccessKeyId() + " on user", userName,
+                    () -> iamService.deleteAccessKey(userName, key.getAccessKeyId()), "NoSuchEntity");
         }
-
-        CfnDeletes.safeDelete("login profile on user", physicalId,
-                () -> iamService.deleteLoginProfile(physicalId), "NoSuchEntity");
-
-        CfnDeletes.safeDelete("IAM user", physicalId,
-                () -> iamService.deleteUser(physicalId), "NoSuchEntity");
+        CfnDeletes.safeDelete("login profile on user", userName,
+                () -> iamService.deleteLoginProfile(userName), "NoSuchEntity");
+        iamService.deleteUser(userName, expectedUserId);
     }
 }

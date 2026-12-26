@@ -604,14 +604,12 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Deletes the role this resource created. Another one that took its name since is left alone, and the
-     * resource counts as deleted, as its own role is gone. A resource stored without a role ID goes by name,
-     * and so does every Cloud Control delete, which has no logical ID: DeleteResource must not report
-     * success while the role it names is still there.
+     * resource counts as deleted, as its own role is gone. {@link CfnDeletes#recordedId} says which deletes
+     * go by name.
      */
     @Override
     public void delete(StackResource resource, String region) {
-        String roleId = resource.getLogicalId() == null ? null : resource.getAttributes().get("RoleId");
-        deleteRole(resource.getPhysicalId(), roleId == null || roleId.isBlank() ? null : roleId);
+        deleteRole(resource.getPhysicalId(), CfnDeletes.recordedId(resource, "RoleId"));
     }
 
     @Override

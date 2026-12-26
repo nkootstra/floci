@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 
 import java.util.Set;
@@ -43,5 +44,16 @@ public final class CfnDeletes {
             }
             LOG.debugv("{0} already gone, treating as deleted: {1}", description, physicalId);
         }
+    }
+
+    /**
+     * The ID {@code resource} recorded for what it created, which its delete compares so it leaves alone
+     * another one that took the name since. Null when the delete goes by name: for a resource stored without
+     * the ID, and for every Cloud Control delete, which has no logical ID, as DeleteResource must not report
+     * success while what it names is still there.
+     */
+    static String recordedId(StackResource resource, String attribute) {
+        String id = resource.getLogicalId() == null ? null : resource.getAttributes().get(attribute);
+        return id == null || id.isBlank() ? null : id;
     }
 }

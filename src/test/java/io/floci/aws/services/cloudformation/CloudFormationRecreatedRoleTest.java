@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.Stack;
-import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamServiceTestHelper;
@@ -11,10 +10,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.assertReportedDeleted;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
@@ -58,7 +57,7 @@ class CloudFormationRecreatedRoleTest {
 
         recreated.assertUntouched();
         assertEquals("DELETE_COMPLETE", stack.getStatus());
-        assertRoleReportedDeleted(stack);
+        assertReportedDeleted(stack, "Role");
     }
 
     @Test
@@ -71,7 +70,7 @@ class CloudFormationRecreatedRoleTest {
 
         recreated.assertUntouched();
         assertEquals("UPDATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
-        assertRoleReportedDeleted(stack);
+        assertReportedDeleted(stack, "Role");
     }
 
     @Test
@@ -86,18 +85,11 @@ class CloudFormationRecreatedRoleTest {
 
         recreated.get().assertUntouched();
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus(), stack.getStatusReason());
-        assertRoleReportedDeleted(stack);
+        assertReportedDeleted(stack, "Role");
     }
 
     private Stack createStack() throws Exception {
         deploy(cfn, "recreated-role", "CREATE", TEMPLATE);
         return stack(cfn, "recreated-role");
-    }
-
-    private static void assertRoleReportedDeleted(Stack stack) {
-        StackEvent last = stack.getEvents().stream().filter(event -> "Role".equals(event.getLogicalResourceId()))
-                .toList().getLast();
-        assertEquals("DELETE_COMPLETE", last.getResourceStatus());
-        assertNull(last.getResourceStatusReason());
     }
 }

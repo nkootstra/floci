@@ -10,8 +10,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessKeyMetadata;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
 import software.amazon.awssdk.services.iam.model.Group;
 import software.amazon.awssdk.services.iam.model.Tag;
@@ -32,11 +34,13 @@ import static io.floci.aws.services.cloudformation.IamRollbackTemplates.boundary
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.inline;
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.managed;
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.policy;
+import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * An update that changes an {@code AWS::IAM::User} in place and then fails on a later resource leaves
- * the user with the permissions, groups, path and tags it had before.
+ * the user with the permissions, groups, path and tags it had before. A user recreated outside the stack
+ * is not the stack's to delete.
  */
 @QuarkusTest
 class CloudFormationIamUserRollbackIntegrationTest {
@@ -148,6 +152,33 @@ class CloudFormationIamUserRollbackIntegrationTest {
         CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(Map.of("app", original), state(userName).inlinePolicies());
         assertEquals(Set.of(READ_ONLY), state(userName).managedPolicies());
+    }
+
+    @Test
+    void stackDeleteLeavesAUserRecreatedUnderTheSameNameAlone() {
+        String userName = userName(stack.create(template("", "")));
+        String group = stack.name() + "-outside";
+        iam().deleteUser(r -> r.userName(userName));
+        iam().createUser(r -> r.userName(userName));
+        String accessKeyId = iam().createAccessKey(r -> r.userName(userName)).accessKey().accessKeyId();
+        try {
+            iam().attachUserPolicy(r -> r.userName(userName).policyArn(OUTSIDE));
+            iam().putUserPolicy(r -> r.userName(userName).policyName("theirs").policyDocument(EMPTY_POLICY_DOCUMENT));
+            iam().addUserToGroup(r -> r.userName(userName).groupName(group));
+            UserState recreated = state(userName);
+
+            CfnStackWaits.deleteStack(stack.client(CloudFormationClient.builder()), stack.name());
+
+            assertEquals(recreated, state(userName));
+            assertEquals(List.of(accessKeyId), iam().listAccessKeys(r -> r.userName(userName)).accessKeyMetadata()
+                    .stream().map(AccessKeyMetadata::accessKeyId).toList());
+        } finally {
+            iam().removeUserFromGroup(r -> r.userName(userName).groupName(group));
+            iam().deleteUserPolicy(r -> r.userName(userName).policyName("theirs"));
+            iam().detachUserPolicy(r -> r.userName(userName).policyArn(OUTSIDE));
+            iam().deleteAccessKey(r -> r.userName(userName).accessKeyId(accessKeyId));
+            iam().deleteUser(r -> r.userName(userName));
+        }
     }
 
     private record UserState(String userId, String arn, String boundary, Set<String> managedPolicies,

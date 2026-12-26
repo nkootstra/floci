@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
@@ -20,6 +21,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -72,5 +75,13 @@ public final class CloudFormationServiceFixture {
 
     public static Stack stack(CloudFormationService service, String stackName) {
         return service.describeStacks(stackName, REGION, ACCOUNT).getFirst();
+    }
+
+    /** The last event of {@code logicalId} says it was deleted, without a reason. */
+    public static void assertReportedDeleted(Stack stack, String logicalId) {
+        StackEvent last = stack.getEvents().stream().filter(event -> logicalId.equals(event.getLogicalResourceId()))
+                .toList().getLast();
+        assertEquals("DELETE_COMPLETE", last.getResourceStatus());
+        assertNull(last.getResourceStatusReason());
     }
 }
