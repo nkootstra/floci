@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -452,9 +453,20 @@ public class OpenSearchDomainManager {
     /** Places the Security plugin's configuration in a created container, for its first start to read. */
     private void placeSecurityConfig(String containerId, Domain domain) {
         DockerClient docker = lifecycleManager.getDockerClient();
+        String directory = securityConfigDirectory(docker, containerId);
         // Readable by the image's opensearch user, which runs the node.
         OpenSearchSecurityPlugin.configFiles(domain).forEach((name, content) -> RetryingTarCopier.copyBytes(
-                docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY, name, content, 0644));
+                docker, containerId, directory, name, content, 0644));
+    }
+
+    /**
+     * Where the container's image reads the plugin's configuration. The image itself tells, not the engine version or
+     * the image's name: {@code default-image} runs one image, under any name, for every version.
+     */
+    private static String securityConfigDirectory(DockerClient docker, String containerId) {
+        return ContainerFiles.read(docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY_1X + "/config.yml")
+                .map(present -> OpenSearchSecurityPlugin.CONFIG_DIRECTORY_1X)
+                .orElse(OpenSearchSecurityPlugin.CONFIG_DIRECTORY);
     }
 
     public void stopDomain(Domain domain) {

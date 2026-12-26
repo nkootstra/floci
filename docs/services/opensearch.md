@@ -39,7 +39,7 @@ services:
 
 Set `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED=true` to run the OpenSearch Security plugin in the domains that enable fine-grained access control. It is off by default, and then a domain runs with the plugin disabled, as above, whatever its `AdvancedSecurityOptions` say.
 
-With it on, a domain created with `AdvancedSecurityOptions` `Enabled` runs the plugin when it names a master: a `MasterUserOptions` user name and password with `InternalUserDatabaseEnabled`, or a `MasterUserARN` without it.
+With it on, a domain created with `AdvancedSecurityOptions` `Enabled` runs the plugin when it names a master: a `MasterUserOptions` user name and password with `InternalUserDatabaseEnabled`, or a `MasterUserARN` without it. That holds for every OpenSearch version, 1.x included.
 
 - The domain's `Endpoint` names a front Floci serves for it, on a port from `9500–9599`. A request signed with SigV4 for the `es` service in the domain's Region, by a key Floci issued, reaches the plugin as the IAM identity that signed it, as AWS maps one: an IAM user by its user ARN, and a role's session by the role's ARN, as user and as backend role. An identity the domain hasn't mapped to a role gets the plugin's `403`.
 - A domain with an internal master user also takes HTTP basic against the plugin's internal user database. A request with neither a valid signature nor valid credentials gets `401 Unauthorized`.
