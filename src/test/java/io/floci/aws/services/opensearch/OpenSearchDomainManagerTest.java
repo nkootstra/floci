@@ -169,26 +169,6 @@ class OpenSearchDomainManagerTest {
         assertFalse(domain.getSecurityPluginEnabled());
     }
 
-    /**
-     * The 1.x images have no {@code config/opensearch-security}: their plugin reads its own {@code securityconfig}
-     * directory. The image decides, not the engine version, as {@code default-image} runs one image for every version.
-     */
-    @ParameterizedTest
-    @CsvSource({
-            "true, /usr/share/opensearch/plugins/opensearch-security/securityconfig",
-            "false, /usr/share/opensearch/config/opensearch-security"
-    })
-    void theSecurityConfigurationGoesWhereTheImageReadsIt(boolean pluginDirectory, String directory) {
-        DockerClient dockerClient = startsContainersThatHoldASecurityConfigInThePluginDirectory(pluginDirectory);
-
-        manager.startDomain(fineGrainedDomain());
-
-        CopyArchiveToContainerCmd copy = dockerClient.copyArchiveToContainerCmd("container-id");
-        ArgumentCaptor<String> directories = ArgumentCaptor.forClass(String.class);
-        verify(copy, times(3)).withRemotePath(directories.capture());
-        assertEquals(List.of(directory, directory, directory), directories.getAllValues());
-    }
-
     @Test
     void anOptedInDomainRunsTheSecurityPluginFromTheConfigurationPlacedBeforeItStarts() throws IOException {
         // The opt-in is off now: a domain created under it keeps the plugin, as AWS doesn't let it be disabled.
@@ -214,6 +194,26 @@ class OpenSearchDomainManagerTest {
             }
         }
         assertEquals(List.of("config.yml 644", "internal_users.yml 644", "roles_mapping.yml 644"), placed);
+    }
+
+    /**
+     * The 1.x images have no {@code config/opensearch-security}: their plugin reads its own {@code securityconfig}
+     * directory. The image decides, not the engine version, as {@code default-image} runs one image for every version.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "true, /usr/share/opensearch/plugins/opensearch-security/securityconfig",
+            "false, /usr/share/opensearch/config/opensearch-security"
+    })
+    void theSecurityConfigurationGoesWhereTheImageReadsIt(boolean pluginDirectory, String directory) {
+        DockerClient dockerClient = startsContainersThatHoldASecurityConfigInThePluginDirectory(pluginDirectory);
+
+        manager.startDomain(fineGrainedDomain());
+
+        CopyArchiveToContainerCmd copy = dockerClient.copyArchiveToContainerCmd("container-id");
+        ArgumentCaptor<String> directories = ArgumentCaptor.forClass(String.class);
+        verify(copy, times(3)).withRemotePath(directories.capture());
+        assertEquals(List.of(directory, directory, directory), directories.getAllValues());
     }
 
     @Test
