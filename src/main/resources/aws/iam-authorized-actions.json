@@ -5089,6 +5089,346 @@
       ]
     }
   },
+  "heldForwarded": {
+    "dynamodb": {
+      "BatchExecuteStatement": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "BatchGetItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "BatchWriteItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "DeleteItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "ExecuteStatement": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "ExecuteTransaction": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "GetItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "PutItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "Query": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "Scan": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "SearchVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "StartBulkPutItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "TransactGetItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "TransactWriteItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "UpdateContributorInsights": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ],
+      "UpdateItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "of": "table",
+          "held": "SSEDescription.KMSMasterKeyArn",
+          "keyManager": {
+            "member": "KeyManager",
+            "value": "CUSTOMER"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "TableName",
+              "aws:dynamodb:subscriberId": "Account"
+            }
+          }
+        }
+      ]
+    }
+  },
   "secretReferences": {
     "ssm:GetParameter": {
       "action": "secretsmanager:GetSecretValue",
@@ -5742,6 +6082,32 @@
       "me-central-1": "me-central-1.aps.amazonaws.com"
     }
   },
+  "serviceKeyUses": {
+    "aps": [
+      {
+        "action": "kms:GenerateDataKey",
+        "type": "key",
+        "of": "workspace",
+        "request": {
+          "EncryptionContext": {
+            "aws:aps:arn": "${Arn}"
+          },
+          "KeySpec": "AES_256"
+        }
+      },
+      {
+        "action": "kms:Decrypt",
+        "type": "key",
+        "of": "workspace",
+        "request": {
+          "EncryptionAlgorithm": "SYMMETRIC_DEFAULT",
+          "EncryptionContext": {
+            "aws:aps:arn": "${Arn}"
+          }
+        }
+      }
+    ]
+  },
   "resourceRequests": {
     "aps": {
       "scraper": {
@@ -5754,6 +6120,9 @@
         }
       }
     }
+  },
+  "roleChains": {
+    "redshift": "sts:AssumeRole"
   },
   "loadBalancerLogDelivery": {
     "service": "logdelivery.elasticloadbalancing.amazonaws.com",

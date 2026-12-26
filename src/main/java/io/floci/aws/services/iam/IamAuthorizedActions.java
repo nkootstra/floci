@@ -139,7 +139,7 @@ public final class IamAuthorizedActions {
                  Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
                  Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
                  Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
-                 Map<String, List<RoleAction>> executionRole,
+                 Map<String, List<HeldUse>> heldForwarded, Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, RuleTargets ruleTargets, Set<String> withoutPermissions,
@@ -150,10 +150,12 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, Map<String, Map<String, OperationGrant>>> serviceOperationGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
-                 Map<String, Map<String, ResourceRequest>> resourceRequests, StepFunctionsTasks stepFunctionsTasks,
+                 Map<String, Map<String, ResourceRequest>> resourceRequests, Map<String, String> roleChains,
+                 StepFunctionsTasks stepFunctionsTasks,
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
-                 Map<String, Map<String, String>> regionalServicePrincipals) {
+                 Map<String, Map<String, String>> regionalServicePrincipals,
+                 Map<String, List<ServiceKeyUse>> serviceKeyUses) {
     }
 
     /**
@@ -450,7 +452,7 @@ public final class IamAuthorizedActions {
 
         /** Where {@link #request} writes the service sending it, as a grant names it. */
         private static final String SERVICE_PRINCIPAL = "ServicePrincipal";
-        private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
+        static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
@@ -469,7 +471,7 @@ public final class IamAuthorizedActions {
                     : JsonNodes.asText(own == null ? null : own.path(variable), ""));
         }
 
-        private static JsonNode filled(JsonNode node, UnaryOperator<String> values) {
+        static JsonNode filled(JsonNode node, UnaryOperator<String> values) {
             if (node.isString()) {
                 return JsonNodeFactory.instance.stringNode(VARIABLE.matcher(node.asString())
                         .replaceAll(variable -> Matcher.quoteReplacement(values.apply(variable.group(1)))));
@@ -489,11 +491,78 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * A request a service makes to AWS KMS as itself ({@code action}, on a resource of {@code type}, the key), on the
+     * key a resource of its own of type {@code of} is encrypted with: AMP's GenerateDataKey and Decrypt on a
+     * workspace's customer managed key, under the grant AMP created on it. {@code request} holds the members it sends,
+     * the resource's ARN in each place the file writes {@code ${Arn}}: the encryption context AMP's AWS CloudTrail
+     * events give it.
+     */
+    public record ServiceKeyUse(String action, String type, String of, JsonNode request) {
+
+        /** The placeholder {@link #request} writes the ARN of the resource the key encrypts as, in a value. */
+        private static final String ARN_VARIABLE = "Arn";
+
+        /**
+         * Whether {@code request} writes the ARN in at least one of its values, no other placeholder in any, and none
+         * in a member's name, as {@link #requestFor} fills only values.
+         */
+        static boolean carriesArn(JsonNode request) {
+            Set<String> placeholders = new HashSet<>();
+            return valuesOnly(request, placeholders) && Set.of(ARN_VARIABLE).equals(placeholders);
+        }
+
+        /**
+         * Adds the placeholders {@code node}'s values write to {@code found}; false where a member's name writes one.
+         */
+        private static boolean valuesOnly(JsonNode node, Set<String> found) {
+            if (node.isString()) {
+                Forwarded.VARIABLE.matcher(node.asString()).results().forEach(match -> found.add(match.group(1)));
+                return true;
+            }
+            boolean clean = true;
+            for (Map.Entry<String, JsonNode> member : node.properties()) {
+                clean &= !member.getKey().contains("${") & valuesOnly(member.getValue(), found);
+            }
+            if (node.isArray()) {
+                for (JsonNode value : node) {
+                    clean &= valuesOnly(value, found);
+                }
+            }
+            return clean;
+        }
+
+        /** The members {@link #request} gives, with {@code resourceArn} in each place the file writes the ARN. */
+        public JsonNode requestFor(String resourceArn) {
+            return Forwarded.filled(request, variable -> ARN_VARIABLE.equals(variable) ? resourceArn : "");
+        }
+    }
+
+    /**
      * A request the service of a companion's action makes to another as the caller ({@code use}), on what the record of
      * the resource the action is checked on holds in {@code held}, named as botocore names it: a secret's
      * {@code KmsKeyId}.
      */
     public record HeldForwarded(Forwarded use, String held) {
+    }
+
+    /**
+     * A request an operation has its service make to another as the caller ({@code use}), on what the record of the
+     * resource of type {@code of} each resource the operation acts on is or lies in holds in {@code held}, as botocore
+     * names that member of the record: a DynamoDB call on a table's items, {@code kms:Decrypt} on the key its table's
+     * {@code SSEDescription.KMSMasterKeyArn} names. It is made only on a target whose record holds {@code manager} in
+     * {@code managerMember} (a customer managed key's {@code KeyManager}), and sends {@code contextMember} holding,
+     * under each key of {@code pairs}, the value the resource's ARN gives the variable it names.
+     */
+    public record HeldUse(Forwarded use, String of, String held, String managerMember, String manager,
+                          String contextMember, Map<String, String> pairs) {
+
+        /** The body of the request made for a resource whose ARN gives its format's variables {@code variables}. */
+        public ObjectNode request(Map<String, String> variables) {
+            ObjectNode request = JsonNodeFactory.instance.objectNode();
+            ObjectNode context = request.putObject(contextMember);
+            pairs.forEach((key, variable) -> context.put(key, variables.get(variable)));
+            return request;
+        }
     }
 
     /**
@@ -1093,6 +1162,9 @@ public final class IamAuthorizedActions {
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
+        if (table.serviceKeyUses().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no serviceKeyUses");
+        }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
         }
@@ -1432,6 +1504,16 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code service} makes to AWS KMS as itself on the key a resource of its own is encrypted with, which
+     * no caller makes, so the key's policy and the grant the service created on it decide them: AMP's GenerateDataKey
+     * and Decrypt, the "internal operations" for which "Amazon Managed Service for Prometheus requires the grants to
+     * use your customer managed key". None where the table gives the service none.
+     */
+    public static List<ServiceKeyUse> serviceKeyUses(String service) {
+        return Holder.TABLE.serviceKeyUses().getOrDefault(service, List.of());
+    }
+
+    /**
      * The actions a role the service {@code service} assumes for {@code sourceArn} needs on {@code resourceArn}, as the
      * service's guide gives the role's policy beside its trust policy, whose {@code aws:SourceArn} names what the role
      * is assumed for: firehose:PutRecordBatch on a delivery stream for SES's Amazon Data Firehose event destination,
@@ -1596,6 +1678,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
+     * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
+     */
+    public static List<HeldUse> heldUses(String operation) {
+        return Holder.TABLE.heldForwarded().getOrDefault(operation, List.of());
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -1646,6 +1736,19 @@ public final class IamAuthorizedActions {
      */
     public static Map<String, ArnOfType> stepFunctionsAssumeRoleKeys() {
         return Holder.TABLE.stepFunctionsTasks().assumeRoleKeys();
+    }
+
+    /**
+     * The action each role of a chain {@code service} takes assumes the next with, as the policies its guide gives the
+     * two roles of a hop allow it: Amazon Redshift's {@code IAM_ROLE 'RoleA,RoleB'} needs RoleB to trust RoleA for
+     * {@code sts:AssumeRole}, and RoleA to be allowed it on RoleB.
+     */
+    public static String roleChainAction(String service) {
+        String action = Holder.TABLE.roleChains().get(service);
+        if (action == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no roleChains." + service);
+        }
+        return action;
     }
 
     /**
@@ -2056,7 +2159,7 @@ public final class IamAuthorizedActions {
                 copySource(document.path("copySource")), ownerAccount(document.path("ownerAccount")),
                 anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
                 settingHeaders(document.path("settingHeaders")),
-                forwarded(document.path("forwarded")),
+                forwarded(document.path("forwarded")), heldUses(document.path("heldForwarded")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
@@ -2070,11 +2173,12 @@ public final class IamAuthorizedActions {
                 serviceShapeGrants(document.path("serviceShapeGrants")),
                 serviceOperationGrants(document.path("serviceOperationGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
-                resourceRequests(document.path("resourceRequests")),
+                resourceRequests(document.path("resourceRequests")), roleChains(document.path("roleChains")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")),
                 exporterGrants(document.path("exporterGrants")),
                 clusterPolicyRefusals(document.path("clusterPolicyRefusals")),
-                regionalServicePrincipals(document.path("regionalServicePrincipals")));
+                regionalServicePrincipals(document.path("regionalServicePrincipals")),
+                serviceKeyUses(document.path("serviceKeyUses")));
     }
 
     /**
@@ -2116,6 +2220,20 @@ public final class IamAuthorizedActions {
                         + " actions");
             }
             found.put(namespace.getKey(), List.copyOf(refusals));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The action each role of a chain a service takes assumes the next with, by the service. */
+    private static Map<String, String> roleChains(JsonNode services) {
+        Map<String, String> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            String action = JsonNodes.asText(service.getValue(), "");
+            if (!ACTION.matcher(action).matches()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives roleChains." + service.getKey()
+                        + " no action");
+            }
+            found.put(service.getKey(), action);
         });
         return Map.copyOf(found);
     }
@@ -2592,6 +2710,43 @@ public final class IamAuthorizedActions {
         return Map.copyOf(found);
     }
 
+    /** Each namespace's operations' requests on what a record holds, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<HeldUse>> heldUses(JsonNode namespaces) {
+        Map<String, List<HeldUse>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<HeldUse> uses = new ArrayList<>();
+            for (JsonNode use : operation.getValue()) {
+                uses.add(heldUse(namespace.getKey(), operation.getKey(), use));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** The request on what a record holds {@code use} gives, which the operation has its service make to another. */
+    private static HeldUse heldUse(String namespace, String operation, JsonNode use) {
+        String of = JsonNodes.asText(use.path("of"), null);
+        String held = JsonNodes.asText(use.path("held"), null);
+        String managerMember = JsonNodes.asText(use.path("keyManager").path("member"), null);
+        String manager = JsonNodes.asText(use.path("keyManager").path("value"), null);
+        String contextMember = JsonNodes.asText(use.path("context").path("member"), null);
+        Map<String, String> pairs = new LinkedHashMap<>();
+        use.path("context").path("pairs").properties()
+                .forEach(pair -> pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
+        if (!use.isObject() || of == null || held == null || managerMember == null || manager == null
+                || contextMember == null || pairs.isEmpty() || pairs.containsValue("")) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation + " a request "
+                    + use + " that is not made on what the record of a type holds, for a manager of its target, with "
+                    + "the context pairs it sends");
+        }
+        ObjectNode forwarded = (ObjectNode) use.deepCopy();
+        for (String field : List.of("of", "held", "keyManager", "context")) {
+            forwarded.remove(field);
+        }
+        return new HeldUse(forwardedUse(namespace, operation, forwarded), of, held, managerMember, manager,
+                contextMember, Collections.unmodifiableMap(pairs));
+    }
+
     /** The request {@code use} gives, which the service of {@code namespace} makes to another for the operation. */
     private static Forwarded forwardedUse(String namespace, String operation, JsonNode use) {
         String action = JsonNodes.asText(use.path("action"), "");
@@ -2780,6 +2935,36 @@ public final class IamAuthorizedActions {
                 byRegion.put(region.getKey(), principal);
             });
             found.put(service.getKey(), Map.copyOf(byRegion));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The requests each service makes to AWS KMS as itself, in the order the table gives them; a service with none, or
+     * one naming no action, no resource type it acts on or whose ARN it carries, or no request carrying that ARN fails
+     * the load.
+     */
+    private static Map<String, List<ServiceKeyUse>> serviceKeyUses(JsonNode services) {
+        Map<String, List<ServiceKeyUse>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<ServiceKeyUse> uses = new ArrayList<>();
+            service.getValue().forEach(use -> {
+                String action = JsonNodes.asText(use.path("action"), "");
+                String type = JsonNodes.asText(use.path("type"), "");
+                String of = JsonNodes.asText(use.path("of"), "");
+                JsonNode request = use.path("request");
+                if (!ACTION.matcher(action).matches() || type.isBlank() || of.isBlank() || !request.isObject()
+                        || !ServiceKeyUse.carriesArn(request)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has serviceKeyUses." + service.getKey()
+                            + " with a request that is no action on a resource carrying a resource's ARN: " + use);
+                }
+                uses.add(new ServiceKeyUse(action, type, of, request));
+            });
+            if (uses.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has serviceKeyUses." + service.getKey()
+                        + " with no request");
+            }
+            found.put(service.getKey(), List.copyOf(uses));
         });
         return Map.copyOf(found);
     }
