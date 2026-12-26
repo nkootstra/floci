@@ -15,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
@@ -126,9 +128,7 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
 
                 String restored = awaitReady(client, name);
                 assertNotEquals(container, openSearchService.describeDomain(name, REGION).getContainerId());
-                HttpResponse<String> document = send(restored, "GET", DOCUMENT, null);
-                assertEquals(200, document.statusCode());
-                assertTrue(document.body().contains("\"kept\":true"), document.body());
+                assertDocumentKept(restored);
                 HttpResponse<String> settings = send(restored, "GET", "/_nodes/settings", null);
                 assertTrue(settings.body().contains("\"flood_stage\":\"100%\""),
                         "the node judges no domain by the Docker host's disk: " + settings.body());
@@ -222,42 +222,20 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
         }
     }
 
-    /** An Elasticsearch domain keeps its documents too, and an upgrade to OpenSearch opens them. */
-    @Test
-    void anElasticsearchDomainKeepsItsDocumentsAcrossARestartAndAnUpgrade() throws Exception {
-        String name = "es-" + UUID.randomUUID().toString().substring(0, 8);
+    /**
+     * An Elasticsearch domain keeps its documents too, as does an OpenSearch 1.0 one, whose image takes no
+     * {@code DISABLE_SECURITY_PLUGIN}, and an upgrade to OpenSearch 1.3 opens them.
+     */
+    @ParameterizedTest
+    @CsvSource({"Elasticsearch_7.10, 7.10.", "OpenSearch_1.0, 1.0."})
+    void aDomainKeepsItsDocumentsAcrossARestartAndAnUpgrade(String engineVersion, String nodeVersion)
+            throws Exception {
+        String name = "upgrade-" + UUID.randomUUID().toString().substring(0, 8);
         try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
-            client.createDomain(request -> request.domainName(name).engineVersion("Elasticsearch_7.10"));
+            client.createDomain(request -> request.domainName(name).engineVersion(engineVersion));
             try {
                 String endpoint = awaitReady(client, name);
-                assertEquals(201, send(endpoint, "PUT", DOCUMENT + "?refresh=true", "{\"kept\":true}").statusCode());
-
-                restart(name);
-
-                assertDocumentKept(awaitReady(client, name));
-
-                client.upgradeDomain(request -> request.domainName(name).targetVersion("OpenSearch_1.3"));
-                restart(name);
-
-                String upgraded = awaitReady(client, name);
-                HttpResponse<String> node = send(upgraded, "GET", "/", null);
-                assertTrue(node.body().contains("\"opensearch\""), node.body());
-                assertDocumentKept(upgraded);
-            } finally {
-                client.deleteDomain(request -> request.domainName(name));
-            }
-        }
-    }
-
-    /** An OpenSearch 1.0 domain, whose image takes no DISABLE_SECURITY_PLUGIN, becomes ready and can be upgraded. */
-    @Test
-    void anOpenSearch10DomainKeepsItsDocumentsAcrossARestartAndAnUpgrade() throws Exception {
-        String name = "os10-" + UUID.randomUUID().toString().substring(0, 8);
-        try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
-            client.createDomain(request -> request.domainName(name).engineVersion("OpenSearch_1.0"));
-            try {
-                String endpoint = awaitReady(client, name);
-                assertNodeRuns(endpoint, "1.0.");
+                assertNodeRuns(endpoint, nodeVersion);
                 assertEquals(201, send(endpoint, "PUT", DOCUMENT + "?refresh=true", "{\"kept\":true}").statusCode());
 
                 restart(name);
