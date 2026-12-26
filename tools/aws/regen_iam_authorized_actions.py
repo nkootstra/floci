@@ -447,6 +447,7 @@ MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
 # How AWS's emulator of DynamoDB decides the caller's use of the KMS key a table is encrypted under, for a call on its
 # items, as tools/aws/fetch_dynamodb_request_keys.py copies it beside the keys those calls give.
 DYNAMODB_REQUEST_KEYS = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
+DYNAMODB_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 # The permissions each CloudFormation resource type's handlers need, which its registry schema gives and
 # regen_cfn_handler_permissions.py vendors.
 CFN_HANDLER_PERMISSIONS = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
@@ -2051,6 +2052,13 @@ def load_dynamodb_key_use(source: Path = DYNAMODB_REQUEST_KEYS) -> dict:
     without it a call on the items of a table encrypted under a customer managed key would need nothing beside its own
     action."""
     return json.loads(source.read_text(encoding="utf-8"))["keyUse"]
+
+
+def load_dynamodb_led_policies(source: Path = DYNAMODB_PERMISSIONS) -> list[dict]:
+    """The vendored DynamoDB developer guide's example policies with the sentence leading each (`ledPolicies`). The file
+    is required: without it an UpdateContributorInsights on a table encrypted under a customer managed key would need
+    nothing beside its own action."""
+    return json.loads(source.read_text(encoding="utf-8"))["ledPolicies"]["examples"]
 
 
 def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
@@ -4910,6 +4918,85 @@ def aps_forwarded(documents: list[dict], source: dict, model: dict | None = None
     return {"aps": {name: uses for name in operations}}
 
 
+def aps_service_key_uses(documents: list[dict], source: dict, model: dict | None = None,
+                         kms_model: dict | None = None) -> dict[str, list[dict]]:
+    """The requests AMP makes to AWS KMS as itself on a workspace's customer managed key, from the AMP user guide's
+    "Encryption at rest" page (`source`, `load_aps_kms_permissions`): its AWS CloudTrail events made as AMP
+    (`AWSService`), the "internal operations" for which "Amazon Managed Service for Prometheus requires the grants to
+    use your customer managed key". No caller makes them, so the key's policy and the grant AMP creates decide them, as
+    AWS KMS decides any request: the grant "can allow access to a KMS key, but not deny access". Every event has to be
+    invoked by the one service, which `aps_forwarded`, reading the same page in the same build, requires to be AMP.
+
+    Each is the action the Service Reference authorizes the event's operation with in the namespace of the page's key
+    policy statement (`action`), with the one resource type the reference gives that action (`type`), the resource type
+    of AMP's in the Service Reference whose ARN the event's one map parameter holds (`of`), and the event's parameters
+    under the member botocore's AWS KMS model (`kms_model`) gives each (`request`), that ARN written `${Arn}`. Whether
+    the grant AMP creates allows each is the grant's operations' to decide when the request is made.
+
+    Events invoked by more than one service, an operation the reference authorizes with no one action, an action the
+    reference gives no one resource type, no map parameter naming one resource type of AMP's or more than one, a
+    parameter botocore's AWS KMS request has no member for, or no such event, fails rather than dropping a check."""
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "amp"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    by_name = {document.get("Name"): document for document in documents}
+    if endpoint not in by_name:
+        return {}
+    invokers = {event["invokedBy"] for event in source["events"]}
+    if len(invokers) != 1:
+        raise ValueError(f"the AMP user guide gives AWS KMS requests invoked by {sorted(invokers)}, not by the one "
+                         f"service aps_forwarded reads as AMP")
+    namespaces = {action.split(":", 1)[0] for action in source["keyPolicy"]["actions"]}
+    if len(namespaces) != 1:
+        raise ValueError(f"the AMP user guide's key policy statement gives actions of {sorted(namespaces)}, not of the "
+                         f"one namespace of AWS KMS")
+    namespace = namespaces.pop()
+    operations = {operation.get("Name"): operation for operation in by_name.get(namespace, {}).get("Operations") or []}
+    types = {resource.get("Name") for resource in by_name[endpoint].get("Resources") or []}
+    uses = []
+    for event in source["events"]:
+        if event["userIdentity"] != "AWSService":
+            continue
+        name = event["eventName"]
+        authorized = [] if name not in operations else _authorized_actions(namespace, operations[name])
+        if len(authorized) != 1 or authorized[0][0] != namespace:
+            raise ValueError(f"the AMP user guide has AMP make {name} as itself, which the Service Reference "
+                             f"authorizes with no one action of {namespace}")
+        action = f"{namespace}:{authorized[0][1]}"
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or len(kinds) != 1:
+            raise ValueError(f"the AMP user guide has AMP make {action} as itself, an action the Service Reference "
+                             f"gives no one resource type")
+        maps = {member: value for member, value in event["request"].items() if isinstance(value, dict)}
+        named = {value for each in maps.values() for value in each.values()}
+        if len(maps) != 1 or len(named) != 1 or not named <= types:
+            raise ValueError(f"the AMP user guide has AMP send {action} with {maps}, not one map holding the ARN of "
+                             f"one resource type of AMP's {sorted(types)}")
+        [(carrying, context)] = maps.items()
+        request = _aps_kms_request(kms_model, action, {member: value for member, value in event["request"].items()
+                                                       if member != carrying}, None)
+        request[_kms_member(kms_model, action, carrying)] = {key: "${Arn}" for key in sorted(context)}
+        uses.append({"action": action, "type": kinds[0], "of": named.pop(), "request": dict(sorted(request.items()))})
+    if not uses:
+        raise ValueError("the AMP user guide gives no request AMP makes to AWS KMS as itself: its events changed")
+    return {endpoint: uses}
+
+
+def _kms_member(kms_model: dict, action: str, name: str) -> str:
+    """The member botocore's AWS KMS model gives `action`'s request for the parameter a CloudTrail event names
+    `name`."""
+    operation = kms_model["operations"].get(action.split(":", 1)[1])
+    members = kms_model["shapes"].get(((operation or {}).get("input") or {}).get("shape"), {}).get("members") or {}
+    found = [member for member in members if member.lower() == name.lower()]
+    if len(found) != 1:
+        raise ValueError(f"the AMP user guide has AMP send {action} with {name}, which botocore's AWS KMS request has "
+                         f"no member for")
+    return found[0]
+
+
 # The guide's words for the key an environment is created with, and its placeholder in a grant's name.
 MWAA_KEY_MEMBER_RE = re.compile(r"^When you create an Amazon MWAA (?P<resource>[a-z]+) and specify a customer-managed "
                                 r"(?P<member>KMS key), ")
@@ -4999,11 +5086,15 @@ def _snake(name: str) -> str:
 
 
 def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | None = None,
-                            kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+                            kms_model: dict | None = None,
+                            led: list[dict] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The request a DynamoDB call on a table's items has DynamoDB make to AWS KMS as the caller, on the key the table
     is encrypted under, from AWS's emulator of DynamoDB (`source`, `load_dynamodb_key_use`): the operation the decision
     names on the KMS crate's store, made through DynamoDB's endpoint, for a key whose manager is the one it names alone,
-    with the encryption context it gives, for each operation whose handler asks it. As `forwarded`'s do, the use carries
+    with the encryption context it gives, for each operation whose handler asks it, and for each operation an example
+    policy of the developer guide's (`led`, `load_dynamodb_led_policies`) gives the same action
+    (`_led_operations`: UpdateContributorInsights, "For tables encryped by KMS key, the user needs to have kms:Decrypt
+    permissions in order to update Contributor Insights"). As `forwarded`'s do, the use carries
     the one resource type the Service Reference gives the action, its `ViaService` key and the endpoint prefix of
     `model` (botocore's DynamoDB model unless given); beside them:
 
@@ -5079,7 +5170,30 @@ def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | N
     held = {**use, "of": source["of"], "held": source["held"],
             "keyManager": {"member": owners[0][1], "value": manager["value"]},
             "context": {"member": named[0], "pairs": pairs}}
-    return {"dynamodb": {name: [held] for name in sorted(source["operations"])}}
+    operations = set(source["operations"]) | set(_led_operations(led or [], action, endpoint, model))
+    return {"dynamodb": {name: [held] for name in sorted(operations)}}
+
+
+def _led_operations(led: list[dict], action: str, namespace: str, model: dict) -> list[str]:
+    """The operations of `model` an example policy of the developer guide's needs `action` for: one whose leading
+    sentence names the action, allowing it beside the action of `namespace` each of those operations is named, as the
+    Contributor Insights page's policy allowing kms:Decrypt beside dynamodb:UpdateContributorInsights is led by "For
+    tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update Contributor Insights".
+    A policy so led that allows not the action, or no action of an operation botocore has, fails rather than dropping
+    a check."""
+    found = []
+    for example in led:
+        if not any(re.search(rf"(?<![\w:]){re.escape(action)}(?![\w*])", lead["text"]) for lead in example["lead"]):
+            continue
+        allowed = [each for statement in example["statements"] if statement["effect"] == "Allow"
+                   for each in statement["actions"]]
+        own = [each.split(":", 1)[1] for each in allowed if each.split(":", 1)[0] == namespace]
+        if action not in allowed or not own or any(name not in model["operations"] for name in own):
+            raise ValueError(f"the developer guide's example '{example['heading']}' is led by a sentence naming "
+                             f"{action} but allows {allowed}, not it beside the action of an operation botocore's "
+                             f"{namespace} model has")
+        found += own
+    return found
 
 
 def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, resource: str, named: list[str]) -> dict:
@@ -5806,6 +5920,35 @@ def resource_requests(documents: list[dict], source: dict | None) -> dict[str, d
         found[resource[0]][resource[1]] = entry
         given.setdefault(resource, grant["page"])
     return {namespace: dict(sorted(types.items())) for namespace, types in sorted(found.items())}
+
+
+def role_chains(documents: list[dict], source: dict | None) -> dict[str, str]:
+    """The action each role of a chain a service takes assumes the next with, by the service, from the policy and the
+    trust its guide gives the two roles of a hop (`source`'s `roleChains`, `load_service_principal_grants`): Amazon
+    Redshift's RoleA has a policy allowing "sts:AssumeRole" on RoleB, which trusts RoleA for it. Every statement has to
+    allow the same one action, every policy's resource has to fit the ARN formats the reference lists for it, and no
+    statement may carry a condition: a condition would be a key the service gives the request, which this leaves out. A
+    namespace the reference gives no document of gives none."""
+    by_name = {document.get("Name"): document for document in documents}
+    found = {}
+    for chain in (source or {}).get("roleChains") or []:
+        statements = chain["policies"] + chain["trusts"]
+        actions = {action for statement in statements for action in statement["actions"]}
+        if not {action.split(":", 1)[0] for action in actions} <= set(by_name):
+            continue
+        action = next(iter(actions)) if len(actions) == 1 else None
+        listed, types = _action_and_types(by_name, action) if action is not None else (None, [])
+        namespace = action.split(":", 1)[0] if action is not None else ""
+        formats = [arn_format for resource in (by_name.get(namespace) or {}).get("Resources") or []
+                   if resource.get("Name") in types for arn_format in resource.get("ARNFormats") or []]
+        resources = [arn for policy in chain["policies"] for arn in policy["resources"]]
+        if (listed is None or not resources
+                or not all(any(_fits(arn, arn_format) for arn_format in formats) for arn in resources)
+                or any(statement["conditions"] for statement in statements)):
+            raise ValueError(f"{chain['page']} gives the roles of a chain policies allowing {sorted(actions)} on "
+                             f"{resources}, not one action of the reference on a resource it lists with no condition")
+        found[chain["service"]] = action
+    return dict(sorted(found.items()))
 
 
 def _stepfunctions_assumed_role(by_name: dict[str, dict], roles: list[dict]) -> dict:
@@ -6855,7 +6998,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
                       **aps_forwarded(documents, load_aps_kms_permissions()),
                       **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
-        "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use()),
+        "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -6870,7 +7013,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(), load_partitions()),
+        "serviceKeyUses": aps_service_key_uses(documents, load_aps_kms_permissions()),
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
+        "roleChains": role_chains(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
@@ -7255,6 +7400,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for kind, request in types.items()):
             problems.append(f"resourceRequests {namespace} is not the request made for each resource type, with the "
                             f"condition keys holding that resource's ARN")
+    for service, action in (document.get("roleChains") or {}).items():
+        if not NAMESPACE_RE.match(service) or not ACTION_RE.match(str(action)):
+            problems.append(f"roleChains {service} is not the action each role of a chain assumes the next with")
     post = document.get("postObject")
     if post is not None and (not isinstance(post, list) or not post
                              or not all(ACTION_RE.match(str(action)) for action in post)):
@@ -7426,6 +7574,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _regional_service_principals_hold(document.get("regionalServicePrincipals")):
         problems.append("regionalServicePrincipals is not a sorted map from each service to a sorted map from each "
                         "Region to the principal naming it")
+    if not _service_key_uses_hold(document.get("serviceKeyUses")):
+        problems.append("serviceKeyUses is not a map from each service to the requests it makes to AWS KMS as itself, "
+                        "each an action on a resource type with the resource type whose ARN its request carries as "
+                        "${Arn}")
     if not _exporter_grants_hold(document.get("exporterGrants")):
         problems.append("exporterGrants is not a map from each exporter's request member to the actions it needs, each "
                         "once on a resource type with its ARN format and the member it is decided for, one on the "
@@ -7594,6 +7746,47 @@ def _regional_service_principals_hold(principals: object) -> bool:
                    for region, principal in by_region.items()):
             return False
     return True
+
+
+def _service_key_uses_hold(uses: object) -> bool:
+    """Whether the section maps each service, none where the Service Reference read has no AMP, to at least one
+    request, each an action, the resource type it acts on, the resource type whose ARN its request carries, and a
+    request carrying that ARN as `${Arn}` in a value, with no other placeholder and none in a member's name. The Java
+    loader refuses a file whose section is empty."""
+    if not isinstance(uses, dict):
+        return False
+    for service, requests in uses.items():
+        if not isinstance(service, str) or not isinstance(requests, list) or not requests:
+            return False
+        for use in requests:
+            if not isinstance(use, dict) or set(use) != {"action", "type", "of", "request"}:
+                return False
+            if not isinstance(use["action"], str) or not ACTION_RE.match(use["action"]) \
+                    or not isinstance(use["type"], str) or not use["type"] or not isinstance(use["of"], str) \
+                    or not use["of"] or not isinstance(use["request"], dict) or not _carries_arn(use["request"]):
+                return False
+    return True
+
+
+def _carries_arn(request: dict) -> bool:
+    """Whether `request` writes `${Arn}` in at least one of its values, no other placeholder in any, and none in a
+    member's name, as `IamAuthorizedActions.ServiceKeyUse.requestFor` fills only values."""
+    names, values = [], []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            names.extend(str(name) for name in node)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+        elif isinstance(node, str):
+            values.append(node)
+
+    walk(request)
+    placeholders = [found for value in values for found in re.findall(r"\$\{([^}]*)}", value)]
+    return "Arn" in placeholders and set(placeholders) == {"Arn"} and not any("${" in name for name in names)
 
 
 def _exporter_grants_hold(grants: object) -> bool:
@@ -8416,7 +8609,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **ssm_forwarded(documents, ssm_permissions),
                                   **aps_forwarded(documents, aps_permissions),
                                   **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
-                    "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use()),
+                    "heldForwarded": dynamodb_held_forwarded(documents, load_dynamodb_key_use(),
+                                                             led=load_dynamodb_led_policies()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),
@@ -8432,7 +8626,9 @@ def main(argv: list[str] | None = None) -> int:
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(),
                                                                              load_partitions()),
+                    "serviceKeyUses": aps_service_key_uses(documents, aps_permissions),
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
+                    "roleChains": role_chains(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),

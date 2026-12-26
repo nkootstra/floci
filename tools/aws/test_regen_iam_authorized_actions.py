@@ -79,7 +79,8 @@ CODEARTIFACT_READ = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthori
 # have a role's trust policy allow it.
 STS_BEARER = {"Name": "sts", "Operations": [], "Actions": [
     {"Name": "AssumeRole", "Resources": [{"Name": "role"}]},
-    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}]}
+    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}],
+    "Resources": [{"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]}
 EC_CONNECT = connect("elasticache", {
     "replicationgroup": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:${ReplicationGroupId}",
     "serverlesscache": "arn:${Partition}:elasticache:${Region}:${Account}:serverlesscache:${ServerlessCacheName}",
@@ -1002,8 +1003,10 @@ def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_com
     assert r.companions([STS], SOURCE_IDENTITY, STS_REQUESTS) == {"sts": {"AssumeRole": [
         {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
          "callerPolicyWhenChained": True}]}}
-    # One STS document, with the anchors' action of STS beside AssumeRole's.
-    sts = {**STS, "Actions": STS["Actions"] + STS_BEARER["Actions"]}
+    # One STS document, with the anchors' action of STS beside AssumeRole's, which acts on a role.
+    actions = [{**action, "Resources": [{"Name": "role"}]} if action["Name"] == "AssumeRole" else action
+               for action in STS["Actions"]]
+    sts = {**STS, "Actions": actions + STS_BEARER["Actions"], "Resources": STS_BEARER["Resources"]}
     document = r.build([sts, *(service for service in ANCHOR_SERVICES if service["Name"] != "sts")], "a test", [],
                        source_identity=SOURCE_IDENTITY, requests=STS_REQUESTS)
     assert document["companions"]["sts"]["AssumeRole"][0]["action"] == "sts:SetSourceIdentity"
@@ -3680,7 +3683,8 @@ SCRAPER = "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"
 REQUEST_DOCUMENTS = [
     {"Name": "sts", "Operations": [], "Actions": [
         {"Name": "AssumeRole", "Resources": [{"Name": "role"}],
-         "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"]}]},
+         "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"]}],
+     "Resources": [{"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]},
     {"Name": "aps", "Operations": [], "Actions": [],
      "Resources": [{"Name": "scraper", "ARNFormats": ["arn:${Partition}:aps:${Region}:${Account}:scraper/${ScraperId}"]},
                    {"Name": "workspace",
@@ -3729,6 +3733,43 @@ def test_the_vendored_trusts_give_a_scrapers_request_for_its_target_role():
     found = r.resource_requests(REQUEST_DOCUMENTS, r.load_service_principal_grants())
     assert found["aps"]["scraper"] == {"action": "sts:AssumeRole",
                                        "keys": {"sts:ExternalId": {"namespace": "aps", "type": "scraper"}}}
+
+
+def role_chain(policy: str = "sts:AssumeRole", trust: str = "sts:AssumeRole", conditions: dict | None = None,
+               resources: list[str] | None = None) -> dict:
+    return {"roleChains": [{"service": "redshift", "page": "chaining", "policies": [
+        {"principals": [], "actions": [policy],
+         "resources": ["arn:aws:iam::111122223333:role/RoleB"] if resources is None else resources,
+         "conditions": {}}], "trusts": [
+        {"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": [trust], "resources": [],
+         "conditions": conditions or {}}]}]}
+
+
+def test_a_chain_of_roles_gives_the_action_each_assumes_the_next_with():
+    found = r.role_chains(REQUEST_DOCUMENTS, role_chain())
+    assert found == {"redshift": "sts:AssumeRole"}
+    assert r.role_chains(REQUEST_DOCUMENTS, None) == {}
+    assert r.role_chains(GRANT_DOCUMENTS, role_chain()) == {}
+    document = anchored()
+    document["roleChains"] = found
+    assert r.validate(document, []) == []
+    document["roleChains"] = {"redshift": "AssumeRole"}
+    assert any("roleChains" in problem for problem in r.validate(document, []))
+
+
+@pytest.mark.parametrize("chain", [
+    role_chain(trust="sts:TagSession"), role_chain("sts:AssumeRoles", "sts:AssumeRoles"),
+    role_chain("ses:SendEmail", "ses:SendEmail"),
+    role_chain(conditions={"StringEquals": {"sts:ExternalId": "id"}}),
+    role_chain(resources=[]),
+    role_chain(resources=["arn:aws:s3:::bucket"])])
+def test_a_chain_of_roles_allowing_anything_but_one_unconditioned_action_on_a_role_fails(chain):
+    with pytest.raises(ValueError, match="chaining gives the roles of a chain"):
+        r.role_chains(REQUEST_DOCUMENTS, chain)
+
+
+def test_the_vendored_chain_gives_redshifts_hop():
+    assert r.role_chains(REQUEST_DOCUMENTS, r.load_service_principal_grants()) == {"redshift": "sts:AssumeRole"}
 
 
 RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"
@@ -4688,6 +4729,113 @@ def test_an_amp_page_the_generator_cannot_read_fails_rather_than_dropping_a_chec
                                                                                    message):
     with pytest.raises(ValueError, match=message):
         aps_forwarded(source=source, kms_model=kms_model, documents=documents)
+
+
+APS_OWN_KMS_MODEL = {
+    "operations": {**APS_KMS_MODEL["operations"],
+                   "GenerateDataKey": {"input": {"shape": "GenerateDataKeyRequest"}},
+                   "Decrypt": {"input": {"shape": "DecryptRequest"}}},
+    "shapes": {**APS_KMS_MODEL["shapes"],
+               "GenerateDataKeyRequest": {"members": {name: {"shape": "S"} for name in (
+                   "KeyId", "KeySpec", "EncryptionContext")}},
+               "DecryptRequest": {"members": {name: {"shape": "S"} for name in (
+                   "KeyId", "EncryptionAlgorithm", "EncryptionContext")}}}}
+APS_OWN = {**APS_KMS, "events": APS_KMS["events"] + [
+    {"eventName": "Decrypt", "userIdentity": "AWSService", "invokedBy": "aps.amazonaws.com",
+     "request": {"encryptionContext": {"aws:aps:arn": "workspace"}, "encryptionAlgorithm": "SYMMETRIC_DEFAULT"}}]}
+APS_OWN_REFERENCE = [{**APS_REFERENCE[0], "Resources": [{"Name": "workspace"}, {"Name": "scraper"}]},
+                     {**APS_REFERENCE[1], "Operations": [
+                         {"Name": name, "AuthorizedActions": [{"Service": "kms", "Name": name}]}
+                         for name in ("CreateGrant", "DescribeKey", "Decrypt", "GenerateDataKey")]}]
+
+
+def aps_service_key_uses(source=APS_OWN, documents=APS_OWN_REFERENCE, kms_model=APS_OWN_KMS_MODEL):
+    return r.aps_service_key_uses(documents, source, APS_MODEL, kms_model)
+
+
+def test_amp_s_own_requests_to_kms_are_the_events_it_makes_as_itself_with_the_workspace_s_arn_as_their_context():
+    found = aps_service_key_uses()
+    # The events' order, AMP's own alone: CreateGrant and DescribeKey are the caller's.
+    assert found == {"aps": [
+        {"action": "kms:GenerateDataKey", "type": "key", "of": "workspace",
+         "request": {"EncryptionContext": {"aws:aps:arn": "${Arn}"}, "KeySpec": "AES_256"}},
+        {"action": "kms:Decrypt", "type": "key", "of": "workspace",
+         "request": {"EncryptionAlgorithm": "SYMMETRIC_DEFAULT", "EncryptionContext": {"aws:aps:arn": "${Arn}"}}}]}
+    document = anchored()
+    document["serviceKeyUses"] = found
+    assert r.validate(document, []) == []
+    assert aps_service_key_uses(documents=APS_OWN_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_amp_page_gives_amp_s_own_requests_on_a_workspace_s_key():
+    found = r.aps_service_key_uses(APS_OWN_REFERENCE, r.load_aps_kms_permissions(), APS_MODEL, APS_OWN_KMS_MODEL)
+    assert [use["action"] for use in found["aps"]] == ["kms:GenerateDataKey", "kms:Decrypt"]
+    assert all(use["of"] == "workspace" and use["request"]["EncryptionContext"] == {"aws:aps:arn": "${Arn}"}
+               for use in found["aps"])
+
+
+def _own_last(request):
+    """APS_OWN with its last event, AMP's own Decrypt, sending `request`."""
+    return {**APS_OWN, "events": APS_OWN["events"][:-1] + [{**APS_OWN["events"][-1], "request": request}]}
+
+
+@pytest.mark.parametrize("source, documents, message", [
+    # An event another service invokes than the rest, which aps_forwarded reads as AMP.
+    ({**APS_OWN, "events": APS_OWN["events"][:-1] + [{**APS_OWN["events"][-1], "invokedBy": "eks.amazonaws.com"}]},
+     APS_OWN_REFERENCE, "invoked by"),
+    # An operation the reference authorizes with no action of the key policy's namespace, or with two.
+    (APS_OWN, [APS_OWN_REFERENCE[0], {**APS_OWN_REFERENCE[1], "Operations": APS_OWN_REFERENCE[1]["Operations"][:2]}],
+     "no one action of kms"),
+    (APS_OWN, [APS_OWN_REFERENCE[0], {**APS_OWN_REFERENCE[1], "Operations": [
+        {"Name": name, "AuthorizedActions": [{"Service": "kms", "Name": name}, {"Service": "kms", "Name": "Encrypt"}]}
+        for name in ("Decrypt", "GenerateDataKey")]}], "no one action of kms"),
+    # A key policy statement giving actions of two namespaces.
+    ({**APS_OWN, "keyPolicy": {**APS_OWN["keyPolicy"], "actions": ["kms:Decrypt", "aps:QueryMetrics"]}},
+     APS_OWN_REFERENCE, "not of the one namespace"),
+    # An action the reference gives no one resource type.
+    (APS_OWN, [APS_OWN_REFERENCE[0], {**APS_OWN_REFERENCE[1], "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}, {"Name": "alias"}]}
+        for name in ("CreateGrant", "DescribeKey", "Decrypt", "GenerateDataKey")]}], "no one resource type"),
+    # A map naming no resource type of AMP's, none, two, or two maps.
+    (_own_last({"encryptionContext": {"aws:aps:arn": "domain"}}), APS_OWN_REFERENCE, "not one map"),
+    (_own_last({}), APS_OWN_REFERENCE, "not one map"),
+    (_own_last({"encryptionContext": {"aws:aps:arn": "workspace", "aws:aps:scraper": "scraper"}}), APS_OWN_REFERENCE,
+     "not one map"),
+    (_own_last({"encryptionContext": {"aws:aps:arn": "workspace"}, "tags": {"k": "workspace"}}), APS_OWN_REFERENCE,
+     "not one map"),
+    # A parameter botocore's request has no member for, the map's or another.
+    (_own_last({"encryptionContext": {"aws:aps:arn": "workspace"}, "grantTokens": ["t"]}), APS_OWN_REFERENCE,
+     "with grantTokens"),
+    (_own_last({"context": {"aws:aps:arn": "workspace"}}), APS_OWN_REFERENCE, "with context"),
+    # No request AMP makes as itself.
+    ({**APS_OWN, "events": [event for event in APS_OWN["events"] if event["userIdentity"] != "AWSService"]},
+     APS_OWN_REFERENCE, "as itself: its events changed"),
+])
+def test_an_amp_page_whose_own_requests_the_generator_cannot_read_fails_rather_than_dropping_a_check(source, documents,
+                                                                                                   message):
+    with pytest.raises(ValueError, match=message):
+        aps_service_key_uses(source=source, documents=documents)
+
+
+@pytest.mark.parametrize("section", [
+    None, [], {"aps": []}, {"aps": [{"action": "kms:Decrypt"}]},
+    {"aps": [{"action": "Decrypt", "type": "key", "of": "workspace", "request": {"C": {"k": "${Arn}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "", "of": "workspace", "request": {"C": {"k": "${Arn}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "", "request": {"C": {"k": "${Arn}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace", "request": {"C": {"k": "arn"}}}]},
+    # The placeholder in a member's name, which is never filled, beside another placeholder, or only in another.
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace", "request": {"C": {"${Arn}": "x"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace",
+              "request": {"C": {"k": "${Arn}", "j": "${Region}"}}}]},
+    {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace", "request": {"C": {"k": "${Partition}"}}}]},
+])
+def test_a_document_whose_own_key_uses_are_missing_or_malformed_does_not_validate(section):
+    document = anchored()
+    if section is None:
+        del document["serviceKeyUses"]
+    else:
+        document["serviceKeyUses"] = section
+    assert any(problem.startswith("serviceKeyUses") for problem in r.validate(document, []))
 
 
 @pytest.mark.parametrize("request_members", [{}, [], "GranteePrincipal", {"Granted Principal": "x"},
@@ -6934,7 +7082,7 @@ KEY_USE = {
     "record": "TableDescription", "held": "SSEDescription.KMSMasterKeyArn", "operations": ["Query", "GetItem"]}
 KEY_USE_MODEL = {
     "metadata": {"endpointPrefix": "dynamodb"},
-    "operations": {"GetItem": {}, "Query": {}, "DescribeTable": {}},
+    "operations": {"GetItem": {}, "Query": {}, "DescribeTable": {}, "UpdateContributorInsights": {}},
     "shapes": {"TableDescription": {"type": "structure", "members": {
                    "TableName": {"shape": "S"}, "SSEDescription": {"shape": "SSEDescription"}}},
                "SSEDescription": {"type": "structure", "members": {"KMSMasterKeyArn": {"shape": "S"}}},
@@ -6961,8 +7109,25 @@ HELD_DECRYPT = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaSe
                             "pairs": {"aws:dynamodb:tableName": "TableName", "aws:dynamodb:subscriberId": "Account"}}}
 
 
-def held_forwarded(source=KEY_USE, documents=KEY_USE_REFERENCE, model=KEY_USE_MODEL, kms_model=KEY_USE_KMS_MODEL):
-    return r.dynamodb_held_forwarded(documents, source, model, kms_model)
+KEY_USE_LEAD = ("For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update "
+                "Contributor Insights.")
+KEY_USE_LED = [
+    {"heading": "Example: Enable or disable", "lead": [{"text": "The following IAM policy grants permissions to enable "
+                                                                "or disable CloudWatch Contributor Insights.",
+                                                        "code": []}],
+     "statements": [{"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"],
+                     "condition": {}}]},
+    {"heading": "Example: Enable or disable", "lead": [{"text": KEY_USE_LEAD, "code": []}],
+     "statements": [{"effect": "Allow", "actions": ["iam:CreateServiceLinkedRole"], "resources": ["*"],
+                     "condition": {}},
+                    {"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"],
+                     "condition": {}},
+                    {"effect": "Allow", "actions": ["kms:Decrypt"], "resources": ["*"], "condition": {}}]}]
+
+
+def held_forwarded(source=KEY_USE, documents=KEY_USE_REFERENCE, model=KEY_USE_MODEL, kms_model=KEY_USE_KMS_MODEL,
+                   led=None):
+    return r.dynamodb_held_forwarded(documents, source, model, kms_model, led=led)
 
 
 def test_a_call_on_a_tables_items_has_dynamodb_use_the_customer_managed_key_its_description_names():
@@ -6985,6 +7150,45 @@ def test_the_vendored_file_has_each_call_on_a_tables_items_use_its_key():
 def test_the_vendored_key_use_is_required(tmp_path):
     with pytest.raises(FileNotFoundError):
         r.load_dynamodb_key_use(tmp_path / "dynamodb-request-keys.json")
+
+
+def test_an_update_of_contributor_insights_uses_the_key_as_the_guide_says_it_needs_decrypt():
+    assert held_forwarded(led=KEY_USE_LED) == {"dynamodb": {
+        "GetItem": [HELD_DECRYPT], "Query": [HELD_DECRYPT], "UpdateContributorInsights": [HELD_DECRYPT]}}
+    assert held_forwarded(led=KEY_USE_LED[:1]) == held_forwarded()
+    lead = {"text": "The user needs kms:Decrypt* permissions or kms:DecryptAll permissions.", "code": []}
+    assert held_forwarded(led=[{**KEY_USE_LED[1], "lead": [lead]}]) == held_forwarded()
+
+
+def test_the_vendored_file_has_an_update_of_contributor_insights_use_its_tables_key():
+    assert "UpdateContributorInsights" in r._led_operations(r.load_dynamodb_led_policies(), "kms:Decrypt", "dynamodb",
+                                                            r._botocore_model("dynamodb"))
+    vendored = json.loads(r.OUTPUT.read_text())["heldForwarded"]["dynamodb"]
+    assert vendored["UpdateContributorInsights"] == vendored["GetItem"]
+    assert "DescribeContributorInsights" not in vendored
+
+
+def test_the_vendored_led_policies_are_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_dynamodb_led_policies(tmp_path / "dynamodb-permissions.json")
+
+
+def _led(statements):
+    return [{**KEY_USE_LED[1], "statements": statements}]
+
+
+@pytest.mark.parametrize("led", [
+    _led([{"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"], "condition": {}}]),
+    _led([{"effect": "Deny", "actions": ["kms:Decrypt"], "resources": ["*"], "condition": {}},
+          {"effect": "Allow", "actions": ["dynamodb:UpdateContributorInsights"], "resources": ["*"], "condition": {}}]),
+    _led([{"effect": "Allow", "actions": ["kms:Decrypt", "iam:CreateServiceLinkedRole"], "resources": ["*"],
+           "condition": {}}]),
+    _led([{"effect": "Allow", "actions": ["kms:Decrypt", "dynamodb:UpdateInsights"], "resources": ["*"],
+           "condition": {}}]),
+])
+def test_a_policy_led_by_the_decrypt_that_allows_no_operation_with_it_fails_rather_than_dropping_a_check(led):
+    with pytest.raises(ValueError, match="is led by a sentence naming kms:Decrypt"):
+        held_forwarded(led=led)
 
 
 def _kms_reference(**action):
