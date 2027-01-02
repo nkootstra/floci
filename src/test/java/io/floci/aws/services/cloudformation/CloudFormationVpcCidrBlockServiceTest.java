@@ -364,6 +364,27 @@ class CloudFormationVpcCidrBlockServiceTest {
         assertSubnet(1, true);
     }
 
+    @Test
+    void aBlockAnInterfaceHasAnAddressFromIsKept() throws Exception {
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+        String association = associationId();
+        String eni = ec2.createNetworkInterface(REGION, resource("Subnet").getSubnetId(), null, null, List.of(),
+                List.of(), List.of()).getNetworkInterfaceId();
+
+        for (String update : List.of(subnet(2, "true"), SUBNET.formatted(""))) {
+            deploy(cfn, STACK, "UPDATE", template(IPV6 + update));
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+            assertFailed("Subnet", "The IPv6 CIDR block '" + block(1) + "' of subnet '"
+                    + resource("Subnet").getSubnetId() + "' has dependencies and cannot be disassociated.");
+            assertEquals(association, associationId());
+            assertSubnet(1, true);
+        }
+
+        ec2.deleteNetworkInterface(REGION, eni);
+        run("UPDATE", IPV6 + subnet(2, "true"), "UPDATE_COMPLETE");
+        assertSubnet(2, true);
+    }
+
     /** The flag was turned on outside the stack, so no template declares it. */
     @Test
     void aRemovedBlockTurnsOffAFlagTheTemplateDoesNotDeclare() throws Exception {

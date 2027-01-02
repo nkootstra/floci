@@ -11304,6 +11304,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Gives the subnet {@code ipv6CidrBlock} in place of the IPv6 block it holds, or none when it is null: what
      * DisassociateSubnetCidrBlock and AssociateSubnetCidrBlock do together, as a subnet holds one IPv6 block at a time.
+     * The addresses from the old block have to be gone first, as the DisassociateSubnetCidrBlock reference says.
      */
     public Subnet replaceSubnetIpv6CidrBlock(String region, String subnetId, String ipv6CidrBlock) {
         synchronized (attachmentTopologyLock(region)) {
@@ -11312,6 +11313,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (ipv6CidrBlock != null) {
                 rejectSubnetIpv6CidrOutsideVpc(getRequiredVpc(region, subnet.getVpcId()), ipv6CidrBlock);
                 associations.add(subnetIpv6Association(ipv6CidrBlock));
+            }
+            Set<String> used = usedIpv6Addresses(region);
+            for (String block : associatedIpv6Blocks(subnet)) {
+                if (used.stream().anyMatch(address -> CidrCanonicalizer.contains(block, address))) {
+                    throw new AwsException("DependencyViolation", "The IPv6 CIDR block '" + block + "' of subnet '"
+                            + subnetId + "' has dependencies and cannot be disassociated.", 400);
+                }
             }
             subnet.setIpv6CidrBlockAssociationSet(associations);
             subnets.put(key(region, subnetId), subnet);
