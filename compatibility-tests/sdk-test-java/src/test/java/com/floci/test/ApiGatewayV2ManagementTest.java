@@ -356,27 +356,6 @@ class ApiGatewayV2ManagementTest {
 
     @Test
     @Order(13)
-    void aStageRefusesADeploymentTheApiDoesNotHave() {
-        requireApi();
-        requireStage();
-        assertThatThrownBy(() -> apigwv2.createStage(request -> request
-                .apiId(apiId).stageName("refused").deploymentId("nonexistent12345")))
-                .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("Deployment id does not exist");
-        assertThat(apigwv2.getStages(request -> request.apiId(apiId)).items())
-                .extracting(stage -> stage.stageName())
-                .containsExactly(stageName);
-
-        assertThatThrownBy(() -> apigwv2.updateStage(request -> request
-                .apiId(apiId).stageName(stageName).deploymentId("nonexistent12345")))
-                .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("Deployment id does not exist");
-        assertThat(apigwv2.getStage(request -> request.apiId(apiId).stageName(stageName)).deploymentId())
-                .isEqualTo(deploymentId);
-    }
-
-    @Test
-    @Order(13)
     void getAndListStages() {
         requireApi();
         requireStage();
@@ -415,6 +394,27 @@ class ApiGatewayV2ManagementTest {
 
     @Test
     @Order(14)
+    void aStageRefusesADeploymentTheApiDoesNotHave() {
+        requireApi();
+        requireStage();
+        assertThatThrownBy(() -> apigwv2.createStage(request -> request
+                .apiId(apiId).stageName("refused").deploymentId("nonexistent12345")))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Deployment id does not exist");
+        assertThat(apigwv2.getStages(request -> request.apiId(apiId)).items())
+                .extracting(stage -> stage.stageName())
+                .containsExactly(stageName);
+
+        assertThatThrownBy(() -> apigwv2.updateStage(request -> request
+                .apiId(apiId).stageName(stageName).deploymentId("nonexistent12345")))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Deployment id does not exist");
+        assertThat(apigwv2.getStage(request -> request.apiId(apiId).stageName(stageName)).deploymentId())
+                .isEqualTo(deploymentId);
+    }
+
+    @Test
+    @Order(15)
     void deleteStage() {
         requireApi();
         requireStage();
@@ -433,7 +433,7 @@ class ApiGatewayV2ManagementTest {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void deleteDeployment() {
         requireApi();
         requireDeployment();
@@ -452,7 +452,7 @@ class ApiGatewayV2ManagementTest {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void deleteRoute() {
         requireApi();
         requireRoute();
@@ -471,7 +471,7 @@ class ApiGatewayV2ManagementTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void deleteIntegration() {
         requireApi();
         requireIntegration();
@@ -490,7 +490,7 @@ class ApiGatewayV2ManagementTest {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void deleteAuthorizer() {
         requireApi();
         requireAuthorizer();
@@ -509,7 +509,7 @@ class ApiGatewayV2ManagementTest {
     }
 
     @Test
-    @Order(19)
+    @Order(20)
     void deleteApi() {
         requireApi();
         apigwv2.deleteApi(DeleteApiRequest.builder()
