@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.testing.InMemoryStorageFactory;
 
+import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -29,5 +30,10 @@ public final class ApiGatewayV2ServiceFixture {
     public static ApiGatewayV2Service service(InMemoryStorageFactory storageFactory, String region,
                                               String accountId) {
         return new ApiGatewayV2Service(storageFactory, config(), new RegionResolver(region, accountId));
+    }
+
+    /** Makes a deployment of the API and returns its id. */
+    public static String deploy(ApiGatewayV2Service apis, String region, String apiId) {
+        return apis.createDeployment(region, apiId, Map.of()).getDeploymentId();
     }
 }

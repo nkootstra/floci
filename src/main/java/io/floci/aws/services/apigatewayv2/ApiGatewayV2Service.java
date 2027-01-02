@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.services.apigateway.ApiGatewayErrors;
 import io.floci.aws.services.apigateway.AuthorizerResultCache;
 import io.floci.aws.services.apigateway.HttpApiAuthorizerKey;
 import io.floci.aws.services.apigateway.StageScope;
@@ -1309,9 +1310,13 @@ public class ApiGatewayV2Service {
         if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
             throw new AwsException("ConflictException", "Stage already exists", 409);
         }
+        String deploymentId = (String) request.get("deploymentId");
+        if (deploymentId != null) {
+            requireStageDeployment(region, apiId, deploymentId);
+        }
         Stage stage = new Stage();
         stage.setStageName(stageName);
-        stage.setDeploymentId((String) request.get("deploymentId"));
+        stage.setDeploymentId(deploymentId);
         stage.setAutoDeploy(Boolean.parseBoolean(String.valueOf(request.getOrDefault("autoDeploy", "false"))));
         stage.setCreatedDate(System.currentTimeMillis());
         stage.setLastUpdatedDate(System.currentTimeMillis());
@@ -1400,12 +1405,15 @@ public class ApiGatewayV2Service {
         }
     }
 
+    /** A deployment the stage is not on already must be one of the API. */
     public Stage updateStage(String region, String apiId, String stageName,
                              Map<String, Object> request) {
         Stage stage = getStage(region, apiId, stageName);
 
-        if (request.containsKey("deploymentId") && request.get("deploymentId") != null) {
-            stage.setDeploymentId((String) request.get("deploymentId"));
+        String deploymentId = (String) request.get("deploymentId");
+        if (deploymentId != null && !deploymentId.equals(stage.getDeploymentId())) {
+            requireStageDeployment(region, apiId, deploymentId);
+            stage.setDeploymentId(deploymentId);
         }
         if (request.containsKey("autoDeploy") && request.get("autoDeploy") != null) {
             stage.setAutoDeploy(Boolean.parseBoolean(String.valueOf(request.get("autoDeploy"))));
@@ -1431,6 +1439,13 @@ public class ApiGatewayV2Service {
         stage.setLastUpdatedDate(System.currentTimeMillis());
         stageStore.put(stageKey(region, apiId, stageName), stage);
         return stage;
+    }
+
+    /** Refuses a deployment the API does not have, one of another API or a deleted one included. */
+    private void requireStageDeployment(String region, String apiId, String deploymentId) {
+        if (deploymentStore.get(deploymentKey(region, apiId, deploymentId)).isEmpty()) {
+            throw ApiGatewayErrors.stageDeploymentNotFound();
+        }
     }
 
     // ──────────────────────────── Deployment CRUD ────────────────────────────

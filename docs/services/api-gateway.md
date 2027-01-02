@@ -1176,11 +1176,14 @@ before the integration is created or changed.
 Integrations default `ConnectionType` to `INTERNET`, and return `PassthroughBehavior` and
 `ContentHandlingStrategy` on WebSocket APIs only; on HTTP APIs both are left unset.
 
-### Stage names
+### Stage names and deployments
 
 `CreateStage` with a name the API already has, the `$default` stage quick create made included, returns
 `409 ConflictException` with `Stage already exists` and leaves that stage as it was. Use `UpdateStage` to
 change it.
+
+`CreateStage` and `UpdateStage` with a `deploymentId` the API does not have return `400 BadRequestException`
+with `Deployment id does not exist`. An `UpdateStage` that repeats the stage's own `deploymentId` is not checked.
 
 ### HTTP and WebSocket integration credentials
 

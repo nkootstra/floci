@@ -5,6 +5,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
@@ -13,15 +14,18 @@ import software.amazon.awssdk.services.apigatewayv2.model.ConflictException;
 import software.amazon.awssdk.services.apigatewayv2.model.GetStageResponse;
 import software.amazon.awssdk.services.apigatewayv2.model.ProtocolType;
 
+import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** CreateStage with a name the API already has, through the SDK and as JSON 1.1. */
+/** Stage names the API already has and deployments it does not have, through the SDK and as JSON 1.1. */
 @QuarkusTest
 class ApiGatewayV2CreateStageIntegrationTest {
 
@@ -75,6 +79,57 @@ class ApiGatewayV2CreateStageIntegrationTest {
                 client.deleteApi(r -> r.apiId(apiId));
             }
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProtocolType.class, names = {"HTTP", "WEBSOCKET"})
+    void aDeploymentTheApiDoesNotHaveIsABadRequestForCreateStageAndUpdateStage(ProtocolType protocolType) {
+        try (ApiGatewayV2Client client = client(ACCOUNT, Region.US_EAST_1)) {
+            String apiId = api(client, protocolType);
+            try {
+                String deploymentId = client.createDeployment(r -> r.apiId(apiId)).deploymentId();
+
+                assertNoSuchDeployment(() -> client.createStage(r -> r.apiId(apiId).stageName("prod")
+                        .deploymentId("nonexistent12345")));
+                assertEquals(List.of(), client.getStages(r -> r.apiId(apiId)).items());
+
+                client.createStage(r -> r.apiId(apiId).stageName("prod").deploymentId(deploymentId));
+                GetStageResponse before = client.getStage(r -> r.apiId(apiId).stageName("prod"));
+                assertNoSuchDeployment(() -> client.updateStage(r -> r.apiId(apiId).stageName("prod")
+                        .description("changed").deploymentId("nonexistent12345")));
+                GetStageResponse after = client.getStage(r -> r.apiId(apiId).stageName("prod"));
+                assertTrue(before.equalsBySdkFields(after), () -> before + " became " + after);
+            } finally {
+                client.deleteApi(r -> r.apiId(apiId));
+            }
+        }
+    }
+
+    @Test
+    void json11RefusesAMissingDeploymentToo() {
+        try (ApiGatewayV2Client client = client(ACCOUNT, Region.US_EAST_1)) {
+            String apiId = api(client, ProtocolType.HTTP);
+            try {
+                client.createStage(r -> r.apiId(apiId).stageName("prod"));
+
+                for (String[] call : new String[][] {{"CreateStage", "beta"}, {"UpdateStage", "prod"}}) {
+                    RestAssuredJsonUtils.awsAction("AmazonApiGatewayV2", call[0], """
+                                    {"ApiId":"%s","StageName":"%s","DeploymentId":"nonexistent12345"}
+                                    """.formatted(apiId, call[1])).then().statusCode(400)
+                            .body("__type", containsString("BadRequestException"))
+                            .body("message", equalTo("Deployment id does not exist"));
+                }
+
+                assertEquals(1, client.getStages(r -> r.apiId(apiId)).items().size());
+                assertNull(client.getStage(r -> r.apiId(apiId).stageName("prod")).deploymentId());
+            } finally {
+                client.deleteApi(r -> r.apiId(apiId));
+            }
+        }
+    }
+
+    private static void assertNoSuchDeployment(Executable call) {
+        assertAwsError("BadRequestException", 400, "Deployment id does not exist", call);
     }
 
     @Test

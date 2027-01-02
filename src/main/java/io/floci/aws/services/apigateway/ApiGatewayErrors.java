@@ -6,7 +6,7 @@ import io.floci.aws.core.common.AwsException;
  * The 404 refusals API Gateway words as "Invalid &lt;Resource&gt; identifier specified", so every
  * lookup of the same kind says the same thing about the same failure.
  */
-final class ApiGatewayErrors {
+public final class ApiGatewayErrors {
 
     private static final String INVALID_DOCUMENTATION_VERSION = "Invalid Documentation version specified";
 
@@ -43,8 +43,8 @@ final class ApiGatewayErrors {
         return new AwsException("BadRequestException", INVALID_DOCUMENTATION_VERSION, 400);
     }
 
-    /** A stage given a deployment its API does not have. */
-    static AwsException stageDeploymentNotFound() {
+    /** A stage of either API Gateway version given a deployment its API does not have. */
+    public static AwsException stageDeploymentNotFound() {
         return new AwsException("BadRequestException", "Deployment id does not exist", 400);
     }
 

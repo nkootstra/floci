@@ -103,6 +103,25 @@ class CloudFormationHttpApiStageServiceTest {
     }
 
     @Test
+    void aStageWhoseDeploymentIsGoneTakesAStackUpdate() throws Exception {
+        String prod = """
+                  Prod:
+                    Type: AWS::ApiGatewayV2::Stage
+                    Properties: {ApiId: "%s", StageName: prod, StageVariables: {color: %s}}
+                """;
+        run(cfn, STACK, "CREATE", prod.formatted(apiId, "blue"), "CREATE_COMPLETE");
+        String gone = ApiGatewayV2ServiceFixture.deploy(apiGateway, REGION, apiId);
+        apiGateway.updateStage(REGION, apiId, "prod", Map.of("deploymentId", gone));
+        apiGateway.deleteDeployment(REGION, apiId, gone);
+
+        run(cfn, STACK, "UPDATE", prod.formatted(apiId, "green"), "UPDATE_COMPLETE");
+
+        Stage updated = apiGateway.getStage(REGION, apiId, "prod");
+        assertEquals(gone, updated.getDeploymentId());
+        assertEquals(Map.of("color", "green"), updated.getStageVariables());
+    }
+
+    @Test
     void theStackDeleteToleratesAStageAlreadyGone() throws Exception {
         run(cfn, STACK, "CREATE", stage("Prod", "prod", "") + stage("Beta", "beta", ""), "CREATE_COMPLETE");
         apiGateway.deleteStage(REGION, apiId, "beta");
