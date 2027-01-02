@@ -23568,7 +23568,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private static List<String> associatedIpv6Blocks(Subnet subnet) {
+    static List<String> associatedIpv6Blocks(Subnet subnet) {
         if (subnet.getIpv6CidrBlockAssociationSet() == null) {
             return List.of();
         }

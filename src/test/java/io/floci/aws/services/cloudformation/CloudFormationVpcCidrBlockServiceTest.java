@@ -338,6 +338,59 @@ class CloudFormationVpcCidrBlockServiceTest {
         assertEquals(List.of(), ec2.describeSubnets(REGION, List.of(first.getSubnetId()), Map.of()));
     }
 
+    @Test
+    void anIpv6OnlySubnetThatLosesItsBlockFailsAndIsKept() throws Exception {
+        run("CREATE", IPV6 + IPV6_ONLY + SUBNET_BLOCK.formatted(1), "CREATE_COMPLETE");
+        String subnetId = resource("Only").getSubnetId();
+
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + IPV6_ONLY));
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertFailed("Only", "AWS::EC2::Subnet requires CidrBlock or Ipv6CidrBlock");
+        assertEquals(subnetId, resource("Only").getSubnetId());
+        assertEquals(List.of(block(1)), blocks(resource("Only")));
+    }
+
+    @Test
+    void aRefusedBlockKeepsTheAssociationOfTheOldOne() throws Exception {
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+        String association = associationId();
+
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + SUBNET.formatted("      Ipv6CidrBlock: 2001:db8::/64\n"
+                + ASSIGN.formatted("true"))));
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertEquals(association, associationId());
+        assertSubnet(1, true);
+    }
+
+    /** The flag was turned on outside the stack, so no template declares it. */
+    @Test
+    void aRemovedBlockTurnsOffAFlagTheTemplateDoesNotDeclare() throws Exception {
+        String broken = PODS + BROKEN.replace("DependsOn: Pods", "DependsOn: [Pods, Subnet]");
+        run("CREATE", IPV6 + SUBNET.formatted(SUBNET_BLOCK.formatted(1)), "CREATE_COMPLETE");
+        ec2.modifySubnetAttribute(REGION, resource("Subnet").getSubnetId(), "assignIpv6AddressOnCreation", "true");
+
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + SUBNET.formatted("") + broken));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertSubnet(1, true);
+
+        run("UPDATE", IPV6 + SUBNET.formatted(""), "UPDATE_COMPLETE");
+        assertSubnet(null, false);
+    }
+
+    @Test
+    void anEmptyBlockIsNoBlockInACreateAndAnUpdate() throws Exception {
+        String empty = SUBNET.formatted("      Ipv6CidrBlock: \"\"\n" + ASSIGN.formatted("false"));
+        run("CREATE", IPV6 + empty, "CREATE_COMPLETE");
+        assertSubnet(null, false);
+
+        run("UPDATE", IPV6 + subnet(1, "true"), "UPDATE_COMPLETE");
+        assertSubnet(1, true);
+        run("UPDATE", IPV6 + empty, "UPDATE_COMPLETE");
+        assertSubnet(null, false);
+    }
+
     /** An update that removes both takes the block from the subnet before the cleanup takes it from the VPC. */
     @Test
     void theSubnetGivesItsBlockUpBeforeTheVpcDoes() throws Exception {

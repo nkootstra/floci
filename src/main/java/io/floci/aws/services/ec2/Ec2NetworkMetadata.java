@@ -44,7 +44,8 @@ final class Ec2NetworkMetadata {
         }
         put(result, "local-ipv4s", String.join("\n", addresses));
         put(result, "ipv6s", join(attached.getIpv6Addresses()));
-        put(result, "subnet-ipv6-cidr-blocks", join(attached.getSubnetIpv6CidrBlocks()));
+        put(result, "subnet-ipv6-cidr-blocks", join(subnet == null
+                ? attached.getSubnetIpv6CidrBlocks() : Ec2Service.associatedIpv6Blocks(subnet)));
         put(result, "vpc-ipv6-cidr-blocks", join(attached.getVpcIpv6CidrBlocks()));
         List<GroupIdentifier> groups = stored == null ? attached.getGroups() : stored.getGroups();
         put(result, "security-group-ids", join(groups.stream().map(GroupIdentifier::getGroupId).toList()));

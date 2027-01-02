@@ -100,12 +100,13 @@ public final class CidrCanonicalizer {
 
     /**
      * Tests whether the whole block {@code inner} lies in the block {@code outer}, a block being inside itself.
-     * Malformed blocks and blocks of different address families do not match.
+     * Malformed blocks, blocks of different address families and an {@code inner} with a zone
+     * ({@code fe80::%1/64}) do not match.
      */
     public static boolean containsBlock(String outer, String inner) {
         Optional<ParsedCidr> outerBlock = parse(outer);
         Optional<ParsedCidr> innerBlock = parse(inner);
-        return outerBlock.isPresent() && innerBlock.isPresent()
+        return outerBlock.isPresent() && innerBlock.isPresent() && inner.indexOf('%') < 0
                 && innerBlock.get().prefixLength() >= outerBlock.get().prefixLength()
                 && contains(outer, inner.substring(0, inner.lastIndexOf('/')));
     }

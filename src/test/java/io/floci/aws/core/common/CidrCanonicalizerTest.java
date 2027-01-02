@@ -233,5 +233,6 @@ class CidrCanonicalizerTest {
         assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "10.0.0.0/24"));
         assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "2001:db8:1:100::"));
         assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", null));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "2001:db8:1:100::%1/64"));
     }
 }

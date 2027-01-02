@@ -4,8 +4,10 @@ import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfacePrivateIpAddress;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -30,6 +32,19 @@ class Ec2NetworkMetadataTest {
         assertFalse(ipv4Only.containsKey("ipv6s"));
         assertFalse(ipv4Only.containsKey("subnet-ipv6-cidr-blocks"));
         assertFalse(ipv4Only.containsKey("vpc-ipv6-cidr-blocks"));
+    }
+
+    @Test
+    void aSubnetsCurrentIpv6BlocksReplaceTheOnesTheAttachmentCopied() {
+        InstanceNetworkInterface attached = new InstanceNetworkInterface();
+        attached.setSubnetIpv6CidrBlocks(List.of("2001:db8:1::/64"));
+        Subnet subnet = new Subnet();
+        assertFalse(Ec2NetworkMetadata.fields(attached, null, subnet, null).containsKey("subnet-ipv6-cidr-blocks"));
+
+        subnet.setIpv6CidrBlockAssociationSet(List.of(
+                new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-1", "2001:db8:2::/64", null)));
+        assertEquals("2001:db8:2::/64",
+                Ec2NetworkMetadata.fields(attached, null, subnet, null).get("subnet-ipv6-cidr-blocks"));
     }
 
     @Test

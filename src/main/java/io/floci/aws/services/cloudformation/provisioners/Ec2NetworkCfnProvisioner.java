@@ -514,7 +514,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String cidr = ctx.resolveOptional(props, "CidrBlock");
         String az = ctx.resolveOptional(props, "AvailabilityZone");
         String azId = ctx.resolveOptional(props, "AvailabilityZoneId");
-        String ipv6Cidr = ctx.resolveOptionalWritten(props, "Ipv6CidrBlock");
+        String writtenIpv6Cidr = ctx.resolveOptionalWritten(props, "Ipv6CidrBlock");
+        // An empty block is no block, as in CreateSubnet.
+        String ipv6Cidr = writtenIpv6Cidr == null || writtenIpv6Cidr.isBlank() ? null : writtenIpv6Cidr;
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
         String assignIpv6AddressOnCreation = ctx.resolveOptional(props, "AssignIpv6AddressOnCreation");
         require(SUBNET, "VpcId", vpcId);
@@ -527,6 +529,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 && (az == null || az.equals(existing.getAvailabilityZone()))
                 && (azId == null || azId.isBlank() || azId.equals(existing.getAvailabilityZoneId()))
                 && !changesOnlyBlock(existing, ipv6Cidr);
+        if (existing != null && cidr == null && changesOnlyBlock(existing, ipv6Cidr)) {
+            require(SUBNET, "CidrBlock or Ipv6CidrBlock", ipv6Cidr);
+        }
         Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr);
         r.setPhysicalId(subnet.getSubnetId());
         r.getAttributes().put("SubnetId", subnet.getSubnetId());
@@ -534,16 +539,17 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("AvailabilityZone", subnet.getAvailabilityZone());
         r.getAttributes().put("AvailabilityZoneId", subnet.getAvailabilityZoneId());
         r.getAttributes().put("Ipv6CidrBlocks", Objects.requireNonNullElse(ipv6Block(subnet), ""));
+        boolean assignsIpv6 = subnet.isAssignIpv6AddressOnCreation();
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
             applyTags(r, reuse, subnet.getSubnetId(), props, ctx);
             if (reuse) {
-                applyIpv6Block(r, existing, ipv6Cidr, props, ctx);
+                applyIpv6Block(r, existing, ipv6Cidr, writtenIpv6Cidr != null, props, ctx);
             }
             applySubnetFlag(r, subnet, reuse, "MapPublicIpOnLaunch", mapPublicIpOnLaunch,
                     subnet.isMapPublicIpOnLaunch(), props, ctx);
             applySubnetFlag(r, subnet, reuse, "AssignIpv6AddressOnCreation", assignIpv6AddressOnCreation,
-                    subnet.isAssignIpv6AddressOnCreation(), props, ctx);
+                    assignsIpv6, props, ctx);
         });
     }
 
@@ -559,18 +565,30 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock).findFirst().orElse(null);
     }
 
-    /** Gives a kept subnet the template's IPv6 block. One the previous template declared and this one drops goes. */
-    private void applyIpv6Block(StackResource r, Subnet existing, String desired, JsonNode props, ProvisionContext ctx) {
+    /**
+     * Gives a kept subnet the template's IPv6 block. One the previous template declared and this one drops goes, and
+     * AssignIpv6AddressOnCreation, which needs a block, goes off with it, also when it was set outside the stack.
+     */
+    private void applyIpv6Block(StackResource r, Subnet existing, String desired, boolean written, JsonNode props,
+                                ProvisionContext ctx) {
         String held = ipv6Block(existing);
         // Fn::Cidr writes a block without the :: that EC2 stores.
         if (CidrCanonicalizer.sameBlock(desired, held)
-                || desired == null && !ctx.changes(SUBNET, props).dropped().contains("Ipv6CidrBlock")) {
+                || !written && !ctx.changes(SUBNET, props).dropped().contains("Ipv6CidrBlock")) {
             return;
         }
+        boolean flagGoesOff = desired == null && existing.isAssignIpv6AddressOnCreation();
+        replaceIpv6Block(r, ctx.region(), existing.getSubnetId(), desired);
+        // After the call: a refused block changed nothing, and putting the old one back would be a new association.
         ObjectNode prior = inPlacePrior(r, existing.getSubnetId(), ctx);
         prior.put("ipv6CidrBlock", held);
+        if (flagGoesOff) {
+            prior.put("assignIpv6AddressOnCreation", "true");
+        }
         writeInPlacePrior(r, prior);
-        replaceIpv6Block(r, ctx.region(), existing.getSubnetId(), desired);
+        if (flagGoesOff) {
+            ec2Service.modifySubnetAttribute(ctx.region(), existing.getSubnetId(), "assignIpv6AddressOnCreation", "false");
+        }
     }
 
     private void replaceIpv6Block(StackResource r, String region, String subnetId, String ipv6Cidr) {
