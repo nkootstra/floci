@@ -96,7 +96,10 @@ class CloudFormationVpcCidrBlockServiceTest {
                 Properties:
                   VpcId: !Ref Vpc
                   CidrBlock: 10.0.1.0/24
-            %s  SubnetReader:
+            %s""";
+    /** A parameter that holds the subnet's blocks, which only a subnet with one has. */
+    private static final String SUBNET_READER = """
+              SubnetReader:
                 Type: AWS::SSM::Parameter
                 Properties: {Name: subnet-blocks, Type: String, Value: !Join ["|", [blocks, !Join [",", !GetAtt Subnet.Ipv6CidrBlocks]]]}
             """;
@@ -253,7 +256,7 @@ class CloudFormationVpcCidrBlockServiceTest {
         String subnetId = resource("Subnet").getSubnetId();
         assertSubnet(null, false);
 
-        assertEquals(List.of("Modify Subnet Conditional", "Modify SubnetReader False"),
+        assertEquals(List.of("Modify Subnet Conditional", "Add SubnetReader null"),
                 preview(IPV6 + subnet(1, "true")));
         run("UPDATE", IPV6 + subnet(1, "true"), "UPDATE_COMPLETE");
         assertSubnet(1, true);
@@ -385,6 +388,60 @@ class CloudFormationVpcCidrBlockServiceTest {
         assertSubnet(2, true);
     }
 
+    /** AWS gives an empty list for a VPC without an IPv6 block only. */
+    @Test
+    void aResourceThatReadsTheBlocksOfASubnetWithoutOneFails() throws Exception {
+        deploy(cfn, STACK, "CREATE", template(SUBNET.formatted("").replace("    DependsOn: Ipv6\n", "") + SUBNET_READER));
+
+        assertEquals("ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertFailed("SubnetReader", "Attribute 'Ipv6CidrBlocks' does not exist");
+        assertEquals(List.of(), ec2.describeSubnets(REGION, List.of(), Map.of("cidr-block", List.of("10.0.1.0/24"))));
+    }
+
+    /** The two stacks of the evaluation suite: an IPv4-only network, with an output that joins the blocks. */
+    @Test
+    void anOutputReadsNoBlocksFromAVpcButFailsForASubnet() throws Exception {
+        String network = template(SUBNET.formatted("").replace("    DependsOn: Ipv6\n", ""));
+        network = network.substring(0, network.indexOf("Outputs:"))
+                + "Outputs:\n  Blocks: {Value: !Join [\",\", !GetAtt %s.Ipv6CidrBlocks]}\n";
+
+        deploy(cfn, "of-vpc", "CREATE", network.formatted("Vpc"));
+        assertEquals("CREATE_COMPLETE", stack(cfn, "of-vpc").getStatus());
+        assertEquals(Map.of("Blocks", ""), stack(cfn, "of-vpc").getOutputs());
+
+        deploy(cfn, STACK, "CREATE", network.formatted("Subnet"));
+        assertEquals("ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertTrue(reason(STACK, "ROLLBACK_IN_PROGRESS").startsWith("Attribute 'Ipv6CidrBlocks' does not exist"));
+        assertEquals(Map.of(), stack(cfn, STACK).getOutputs());
+    }
+
+    @Test
+    void anUpdateThatTakesTheBlockFromAnOutputIsRolledBack() throws Exception {
+        String output = "  SubnetBlocks: {Value: !Join [\",\", !GetAtt Subnet.Ipv6CidrBlocks]}\n";
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + subnet(1, "true")) + output);
+        assertEquals("UPDATE_COMPLETE", stack(cfn, STACK).getStatus());
+        assertEquals(block(1), stack(cfn, STACK).getOutputs().get("SubnetBlocks"));
+
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + SUBNET.formatted("")) + output);
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertEquals("Attribute 'Ipv6CidrBlocks' does not exist", reason(STACK, "UPDATE_ROLLBACK_IN_PROGRESS"));
+        assertEquals(block(1), stack(cfn, STACK).getOutputs().get("SubnetBlocks"));
+        assertSubnet(1, true);
+    }
+
+    @Test
+    void anUpdateThatTakesTheBlockFromAReaderIsRolledBack() throws Exception {
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + SUBNET.formatted("") + SUBNET_READER));
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertFailed("SubnetReader", "Attribute 'Ipv6CidrBlocks' does not exist");
+        assertSubnet(1, true);
+    }
+
     /** The flag was turned on outside the stack, so no template declares it. */
     @Test
     void aRemovedBlockTurnsOffAFlagTheTemplateDoesNotDeclare() throws Exception {
@@ -429,7 +486,7 @@ class CloudFormationVpcCidrBlockServiceTest {
     }
 
     private static String subnet(int index, String assign) {
-        return SUBNET.formatted(SUBNET_BLOCK.formatted(index) + ASSIGN.formatted(assign));
+        return SUBNET.formatted(SUBNET_BLOCK.formatted(index) + ASSIGN.formatted(assign)) + SUBNET_READER;
     }
 
     /** What EC2 has for the subnet and what its reader holds; a null index is a subnet without a block. */
@@ -439,7 +496,15 @@ class CloudFormationVpcCidrBlockServiceTest {
         assertEquals(assigns, resource("Subnet").isAssignIpv6AddressOnCreation());
         assertEquals(String.join(",", expected),
                 stack(cfn, STACK).getResources().get("Subnet").getAttributes().get("Ipv6CidrBlocks"));
-        assertEquals("blocks|" + String.join(",", expected), ssm.getParameter("subnet-blocks", REGION).getValue());
+        if (stack(cfn, STACK).getResources().containsKey("SubnetReader")) {
+            assertEquals("blocks|" + String.join(",", expected), ssm.getParameter("subnet-blocks", REGION).getValue());
+        }
+    }
+
+    /** The reason of the last event with that status. */
+    private String reason(String logicalId, String status) {
+        return stack(cfn, STACK).getEvents().stream().filter(event -> logicalId.equals(event.getLogicalResourceId())
+                && status.equals(event.getResourceStatus())).toList().getLast().getResourceStatusReason();
     }
 
     private void assertFailed(String logicalId, String message) {

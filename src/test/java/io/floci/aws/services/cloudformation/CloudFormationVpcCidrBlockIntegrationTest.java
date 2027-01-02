@@ -162,22 +162,28 @@ class CloudFormationVpcCidrBlockIntegrationTest {
                     "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.97.1.0/24"%s}}
                 }, "Outputs": {
                   "Subnet": {"Value": {"Ref": "Subnet"}},
-                  "VpcBlock": {"Value": {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}},
-                  "Blocks": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Subnet", "Ipv6CidrBlocks"]}]}}
+                  "VpcBlock": {"Value": {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}}%s
                 }}
                 """;
         String ipv6 = """
                 , "AssignIpv6AddressOnCreation": true, "Ipv6CidrBlock": {"Fn::Select": [%d, {"Fn::Cidr": [
                     {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 4, 64]}]}""";
 
-        Stack created = stack.create(template.formatted(ipv6.formatted(1)));
+        String blocks = """
+                , "Blocks": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Subnet", "Ipv6CidrBlocks"]}]}}""";
+
+        Stack created = stack.create(template.formatted(ipv6.formatted(1), blocks));
         String first = assertSubnetBlock(created);
 
-        Stack changed = stack.update(template.formatted(ipv6.formatted(2)), "UPDATE_COMPLETE");
+        Stack changed = stack.update(template.formatted(ipv6.formatted(2), blocks), "UPDATE_COMPLETE");
         assertEquals(output(created, "Subnet"), output(changed, "Subnet"));
         assertNotEquals(first, assertSubnetBlock(changed));
 
-        Stack removed = stack.update(template.formatted(""), "UPDATE_COMPLETE");
+        // A subnet without a block has no Ipv6CidrBlocks, so the output that reads it fails the update.
+        Stack refused = stack.update(template.formatted("", blocks), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(output(changed, "Blocks"), assertSubnetBlock(refused));
+
+        Stack removed = stack.update(template.formatted("", ""), "UPDATE_COMPLETE");
         Subnet subnet = subnet(output(removed, "Subnet"));
         assertEquals(output(created, "Subnet"), subnet.subnetId());
         assertEquals(List.of(), subnet.ipv6CidrBlockAssociationSet());

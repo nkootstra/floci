@@ -74,8 +74,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String VPC_CIDR_BLOCK = "AWS::EC2::VPCCidrBlock";
     private static final String ROUTE_ID_SEPARATOR = "|";
     /**
-     * What an in-place update changed on a reused entity, recorded before the change so a stack
-     * rollback can put it back: the prior tags (and the keys the update wrote), a subnet's prior IPv6
+     * What an in-place update changed on a reused entity, so a stack rollback can put it back. Recorded before the
+     * change, except a subnet's IPv6 block, which is recorded once EC2 accepted the new one. It holds the prior tags (and the keys the update wrote), a subnet's prior IPv6
      * block, MapPublicIpOnLaunch and AssignIpv6AddressOnCreation, a route's prior target, a prefix
      * list's prior name, capacity and entries.
      * Internal, like the other {@code __Floci} attributes.
@@ -106,6 +106,19 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Map<String, Set<String>> commaListAttributes() {
         return Map.of(SUBNET, Set.of("Ipv6CidrBlocks"));
+    }
+
+    /**
+     * A subnet without an IPv6 block, recorded as an empty text, has no Ipv6CidrBlocks, where a VPC without one has an
+     * empty list. AWS's emulator evaluation suite holds both, and the message
+     * (<a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/cloudformation__ec2/check_deploy_subnet_ipv6_getatt_on_ipv4_subnet_rejected_and_rolled_back.py">check</a>).
+     */
+    @Override
+    public JsonNode attributeValue(String resourceType, String attributeName, String value) {
+        if (SUBNET.equals(resourceType) && "Ipv6CidrBlocks".equals(attributeName) && value.isEmpty()) {
+            throw new AwsException("ValidationError", "Attribute 'Ipv6CidrBlocks' does not exist", 400);
+        }
+        return CfnResourceProvisioner.super.attributeValue(resourceType, attributeName, value);
     }
 
     /** The registry schema lists it under {@code conditionalCreateOnlyProperties}; see {@link #changesOnlyBlock}. */
@@ -553,7 +566,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    /** Whether the update takes the only block of an IPv6-only subnet, which has to have one, so it is replaced. */
+    /**
+     * Whether the update changes or takes the only block of an IPv6-only subnet, which cannot give it up in place: a
+     * new block or a CidrBlock replaces the subnet, and an update that leaves it without either fails.
+     */
     private static boolean changesOnlyBlock(Subnet existing, String ipv6Cidr) {
         String held = ipv6Block(existing);
         return existing.getCidrBlock() == null && held != null && !CidrCanonicalizer.sameBlock(ipv6Cidr, held);
